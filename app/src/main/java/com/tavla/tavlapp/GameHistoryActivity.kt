@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -18,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -362,6 +364,8 @@ fun GameHistoryScreen(dbHelper: DatabaseHelper, onBack: () -> Unit) {
                 var showRematchDeleteDialog by remember { mutableStateOf(false) }
                 var pendingDeleteEncounterId by remember { mutableStateOf(-1L) }
                 var pendingDeleteEncounterName by remember { mutableStateOf("") }
+                // Oyun gecmisi tablosu gosterilen karsilasma (null = kapali)
+                var historyEncounter by remember { mutableStateOf<RematchEncounter?>(null) }
 
                 var rematchEncounters by remember(refreshTrigger) {
                     mutableStateOf(dbHelper.getAllRematchEncounters())
@@ -466,6 +470,9 @@ fun GameHistoryScreen(dbHelper: DatabaseHelper, onBack: () -> Unit) {
                                     onCardClick = {
                                         context.startActivity(Intent(context, RematchProgressActivity::class.java))
                                     },
+                                    onHistory = {
+                                        historyEncounter = encounter
+                                    },
                                     onDelete = {
                                         pendingDeleteEncounterId = encounter.id
                                         pendingDeleteEncounterName = "${encounter.player1Name} vs ${encounter.player2Name}"
@@ -473,6 +480,15 @@ fun GameHistoryScreen(dbHelper: DatabaseHelper, onBack: () -> Unit) {
                                     }
                                 )
                             }
+                        }
+
+                        // Oyun gecmisi tablosu dialogu
+                        historyEncounter?.let { enc ->
+                            RematchGameHistoryDialog(
+                                encounter = enc,
+                                dbHelper = dbHelper,
+                                onDismiss = { historyEncounter = null }
+                            )
                         }
 
                         // Rovans silme dialog
@@ -654,6 +670,7 @@ fun RematchEncounterCard(
     onContinue: () -> Unit,
     onCompare: () -> Unit,
     onCardClick: () -> Unit,
+    onHistory: () -> Unit = {},
     onDelete: () -> Unit = {}
 ) {
     val (statusColor, statusText) = when (encounter.status) {
@@ -811,6 +828,16 @@ fun RematchEncounterCard(
 
                 // Sag taraf butonlari
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // Oyun gecmisi tablosu
+                    Button(
+                        onClick = onHistory,
+                        modifier = Modifier.height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6A1B9A)),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("Oyun Gecmisi", fontSize = 12.sp, color = Color.White)
+                    }
                     if (isActive) {
                         Button(
                             onClick = onContinue,
@@ -837,4 +864,283 @@ fun RematchEncounterCard(
             }
         }
     }
+}
+
+
+/**
+ * Rovansli karsilasmada oynanmakta olan (veya secilen) partinin oyun gecmisi tablosu.
+ * El bazinda: kazanan, kazanma tipi, kup, puan, kosan skor, kullanilan zar cifti, pip.
+ */
+@Composable
+fun RematchGameHistoryDialog(
+    encounter: RematchEncounter,
+    dbHelper: DatabaseHelper,
+    onDismiss: () -> Unit
+) {
+    // Hangi tur gosteriliyor (1 = ilk tur, 2 = rovans)
+    var selectedRound by remember { mutableStateOf(encounter.currentRound) }
+    // Hangi parti gosteriliyor
+    var selectedParty by remember { mutableStateOf(encounter.currentPartyIndex) }
+
+    val roundResults = remember(selectedRound, encounter.id) {
+        dbHelper.getRematchGameResults(encounter.id, selectedRound, null)
+    }
+    val partyResults = remember(selectedRound, encounter.id) {
+        dbHelper.getRematchPartyResults(encounter.id, selectedRound)
+    }
+
+    // Oynanmis partiler + su an oynanmakta olan parti
+    val partyIndexes = remember(roundResults, selectedRound) {
+        val list = roundResults.map { it.partyIndex }.toMutableList()
+        if (selectedRound == encounter.currentRound) list.add(encounter.currentPartyIndex)
+        list.distinct().sorted()
+    }
+
+    // Secili parti listede yoksa uygun partiye gec
+    LaunchedEffect(partyIndexes) {
+        if (partyIndexes.isNotEmpty() && selectedParty !in partyIndexes) {
+            selectedParty = if (selectedRound == encounter.currentRound) {
+                encounter.currentPartyIndex
+            } else {
+                partyIndexes.last()
+            }
+        }
+    }
+
+    val games = remember(roundResults, selectedParty) {
+        roundResults.filter { it.partyIndex == selectedParty }.sortedBy { it.setIndex }
+    }
+    val partyResult = partyResults.find { it.partyIndex == selectedParty }
+    val isCurrentParty = selectedRound == encounter.currentRound &&
+            selectedParty == encounter.currentPartyIndex
+
+    // Kosan skorlari hesapla
+    var p1Running = 0
+    var p2Running = 0
+    val rows = games.map { g ->
+        val puan = g.finalScore ?: 0
+        if (g.winnerId == encounter.player1Id) p1Running += puan
+        if (g.winnerId == encounter.player2Id) p2Running += puan
+        Triple(g, p1Running, p2Running)
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth(0.97f)
+                .fillMaxHeight(0.95f),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = BgCard),
+            border = BorderStroke(1.dp, BorderBrown)
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+
+                // Baslik
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Oyun Gecmisi - ${encounter.player1Name} vs ${encounter.player2Name}",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = GoldLight
+                        )
+                        Text(
+                            text = "Tur $selectedRound  |  Parti ${selectedParty + 1}/${encounter.totalParties}" +
+                                    "  |  Hedef ${encounter.targetScore} puan" +
+                                    (if (isCurrentParty) "  |  OYNANMAKTA" else ""),
+                            fontSize = 11.sp,
+                            color = if (isCurrentParty) Color(0xFF4CAF50) else GoldDark
+                        )
+                    }
+                    Button(
+                        onClick = onDismiss,
+                        modifier = Modifier.height(30.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF37474F)),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("Kapat", fontSize = 12.sp, color = Color.White)
+                    }
+                }
+
+                // Tur secimi (rovans turu varsa)
+                if (encounter.currentRound >= 2 || encounter.status == RematchStatus.COMPLETED) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(1, 2).forEach { r ->
+                            val sel = selectedRound == r
+                            Button(
+                                onClick = { selectedRound = r },
+                                modifier = Modifier.height(28.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (sel) Color(0xFF6A1B9A) else Color(0xFF263238)
+                                ),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = if (r == 1) "Tur 1" else "Rovans",
+                                    fontSize = 11.sp,
+                                    color = if (sel) Color.White else GoldDark
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Parti secimi
+                if (partyIndexes.size > 1) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(partyIndexes) { idx ->
+                            val sel = selectedParty == idx
+                            Button(
+                                onClick = { selectedParty = idx },
+                                modifier = Modifier.height(28.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (sel) Color(0xFF1565C0) else Color(0xFF263238)
+                                ),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = "P${idx + 1}",
+                                    fontSize = 11.sp,
+                                    color = if (sel) Color.White else GoldDark
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Tablo basligi
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(BgDark, RoundedCornerShape(6.dp))
+                        .padding(vertical = 6.dp, horizontal = 4.dp)
+                ) {
+                    RematchHistoryCell("El", 0.5f, bold = true, color = GoldDark)
+                    RematchHistoryCell("Kazanan", 1.4f, bold = true, color = GoldDark)
+                    RematchHistoryCell("Sonuc", 1.1f, bold = true, color = GoldDark)
+                    RematchHistoryCell("Kup", 0.5f, bold = true, color = GoldDark)
+                    RematchHistoryCell("Puan", 0.6f, bold = true, color = GoldDark)
+                    RematchHistoryCell("Skor", 0.9f, bold = true, color = GoldDark)
+                    RematchHistoryCell("Zar", 0.6f, bold = true, color = GoldDark)
+                    RematchHistoryCell("Pip", 0.5f, bold = true, color = GoldDark)
+                }
+
+                if (rows.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Bu partide henuz tamamlanmis el yok",
+                            fontSize = 13.sp,
+                            color = GoldDark
+                        )
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.weight(1f)) {
+                        items(rows) { row ->
+                            val game = row.first
+                            val p1 = row.second
+                            val p2 = row.third
+                            val winnerName = when (game.winnerId) {
+                                encounter.player1Id -> encounter.player1Name
+                                encounter.player2Id -> encounter.player2Name
+                                else -> "-"
+                            }
+                            val winTypeText = when (game.winType) {
+                                WinTypes.SINGLE -> "Tek"
+                                WinTypes.MARS -> "Mars"
+                                WinTypes.BACKGAMMON -> "Backgammon"
+                                WinTypes.RESIGN -> "Pes"
+                                else -> "-"
+                            }
+                            val winnerColor = when (game.winnerId) {
+                                encounter.player1Id -> Color(0xFF64B5F6)
+                                encounter.player2Id -> Color(0xFFE57373)
+                                else -> GoldDark
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 5.dp, horizontal = 4.dp)
+                            ) {
+                                RematchHistoryCell("${game.setIndex + 1}", 0.5f)
+                                RematchHistoryCell(winnerName, 1.4f, bold = true, color = winnerColor)
+                                RematchHistoryCell(winTypeText, 1.1f)
+                                RematchHistoryCell("x${game.cubeValue}", 0.5f)
+                                RematchHistoryCell("${game.finalScore ?: 0}", 0.6f, bold = true)
+                                RematchHistoryCell("$p1-$p2", 0.9f)
+                                RematchHistoryCell(game.dicePairsUsed?.toString() ?: "-", 0.6f)
+                                RematchHistoryCell(game.loserPipCount?.toString() ?: "-", 0.5f)
+                            }
+                            Divider(color = BorderBrown.copy(alpha = 0.3f), thickness = 1.dp)
+                        }
+                    }
+                }
+
+                // Alt ozet
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(BgDark, RoundedCornerShape(6.dp))
+                        .padding(vertical = 6.dp, horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${rows.size} el oynandi",
+                        fontSize = 11.sp,
+                        color = GoldDark
+                    )
+                    val finalP1 = partyResult?.player1Score ?: p1Running
+                    val finalP2 = partyResult?.player2Score ?: p2Running
+                    Text(
+                        text = "Parti skoru: ${encounter.player1Name} $finalP1 - $finalP2 ${encounter.player2Name}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = GoldLight
+                    )
+                    val sonuc = when (partyResult?.winnerId) {
+                        encounter.player1Id -> "Parti: ${encounter.player1Name}"
+                        encounter.player2Id -> "Parti: ${encounter.player2Name}"
+                        else -> if (isCurrentParty) "Devam ediyor" else "-"
+                    }
+                    Text(text = sonuc, fontSize = 11.sp, color = GoldDark)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RowScope.RematchHistoryCell(
+    text: String,
+    weight: Float,
+    bold: Boolean = false,
+    color: Color = Color.White
+) {
+    Text(
+        text = text,
+        modifier = Modifier.weight(weight),
+        fontSize = 11.sp,
+        color = color,
+        fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
 }
