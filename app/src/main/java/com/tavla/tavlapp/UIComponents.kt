@@ -36,7 +36,7 @@ object UIComponents {
     fun MatchListItem(match: Match, players: Map<Long, Player>, onItemClick: (Long) -> Unit) {
         val player1Name = players[match.player1Id]?.name ?: "Bilinmeyen"
         val player2Name = players[match.player2Id]?.name ?: "Bilinmeyen"
-        val winnerName = players[match.winnerId]?.name ?: "Bilinmeyen"
+        val winnerName = if (match.winnerId <= 0L) "Sonuçlanmadı" else players[match.winnerId]?.name ?: "Bilinmeyen"
 
         val date = try {
             val inputFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
@@ -139,7 +139,7 @@ object UIComponents {
     ) {
         val player1Name = players[match.player1Id]?.name ?: "Bilinmeyen"
         val player2Name = players[match.player2Id]?.name ?: "Bilinmeyen"
-        val winnerName = players[match.winnerId]?.name ?: "Bilinmeyen"
+        val winnerName = if (match.winnerId <= 0L) "Sonuçlanmadı" else players[match.winnerId]?.name ?: "Bilinmeyen"
 
         val date = try {
             val inputFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())

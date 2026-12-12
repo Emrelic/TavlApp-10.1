@@ -6,6 +6,8 @@ import android.os.Bundle
 import android.view.View
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -228,6 +230,13 @@ fun DiceScreenWithDoubling(
     // ✅ REPLAY MOD - Eğer replay açıldıysa üst başlık göster
     val isReplayMode = replayDiceSetId != null
     
+    // Katlama teklifi cevaplanmadan zar atılamaz ve ekrandan çıkılamaz
+    val isDoublePending = localShowPlayer1Menu || localShowPlayer2Menu
+    fun warnPendingDouble() {
+        Toast.makeText(context, "Önce katlama teklifi cevaplanmalı: Kabul, Pes veya İptal", Toast.LENGTH_SHORT).show()
+    }
+    BackHandler(enabled = isDoublePending) { warnPendingDouble() }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -552,10 +561,22 @@ fun DiceScreenWithDoubling(
                 }
             )
             
+            // Teklif beklerken zar ekranı dokunmaya kapalı
+            if (isDoublePending) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.5f))
+                        .clickable { warnPendingDouble() }
+                )
+            }
+
             // KAPAT butonu - sağ alt köşe
             Button(
                 onClick = {
-                    if (!isReplayMode) {
+                    if (isDoublePending) {
+                        warnPendingDouble()
+                    } else if (!isReplayMode) {
                         // ✅ Normal kapatış - değişiklik yoksa sadece kapat
                         val resultIntent = Intent().apply {
                             putExtra("doubling_cube_value", localDoublingCubeValue)

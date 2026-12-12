@@ -1083,7 +1083,11 @@ fun RematchGameHistoryDialog(
                                 RematchHistoryCell("x${game.cubeValue}", 0.5f)
                                 RematchHistoryCell("${game.finalScore ?: 0}", 0.6f, bold = true)
                                 RematchHistoryCell("$p1-$p2", 0.9f)
-                                RematchHistoryCell(game.dicePairsUsed?.toString() ?: "-", 0.6f)
+                                // Oyuncu basina kullanilan zar seti (1. oyuncu-2. oyuncu); eski kayitlarda bilinmiyor
+                                RematchHistoryCell(
+                                    if (game.leftPairsUsed + game.rightPairsUsed > 0) "${game.leftPairsUsed}-${game.rightPairsUsed}" else "-",
+                                    0.6f
+                                )
                                 RematchHistoryCell(game.loserPipCount?.toString() ?: "-", 0.5f)
                             }
                             Divider(color = BorderBrown.copy(alpha = 0.3f), thickness = 1.dp)

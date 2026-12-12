@@ -3,6 +3,7 @@ package com.tavla.tavlapp
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -137,7 +138,15 @@ enum class CubePos {
     LEFT_OFFER,   // Sol oyuncuya teklif (2/5 noktası)
     CENTER,       // Ortada (başlangıç)
     RIGHT_OFFER,  // Sağ oyuncuya teklif (4/5 noktası)
-    RIGHT_CTRL    // Sağ oyuncunun uhdesinde (en sağ)
+    RIGHT_CTRL;   // Sağ oyuncunun uhdesinde (en sağ)
+
+    fun mirrored(): CubePos = when (this) {
+        LEFT_CTRL -> RIGHT_CTRL
+        LEFT_OFFER -> RIGHT_OFFER
+        CENTER -> CENTER
+        RIGHT_OFFER -> LEFT_OFFER
+        RIGHT_CTRL -> LEFT_CTRL
+    }
 }
 
 @Composable
@@ -328,6 +337,43 @@ fun RematchDiceDisplayScreen(
         }
     )}
 
+    // Katlama teklifi cevaplanmadan zar atılamaz, el bitirilemez, ekrandan çıkılamaz
+    fun blockedByPendingDouble(): Boolean {
+        if (cubePos != CubePos.LEFT_OFFER && cubePos != CubePos.RIGHT_OFFER) return false
+        Toast.makeText(context, "Önce katlama teklifi cevaplanmalı: Kabul, Pes veya İptal", Toast.LENGTH_SHORT).show()
+        return true
+    }
+
+    // Bu ekranda son katlayan oyuncu (iptal edilirse öncekine döner)
+    var lastDoublerId by remember { mutableLongStateOf(-1L) }
+    var prevDoublerId by remember { mutableLongStateOf(-1L) }
+
+    // Şu ana kadar kullanılan zarlar (oyuncu 1/2 bazında)
+    fun currentUsage(): RematchDiceUsage {
+        val set = currentDiceSet ?: return RematchDiceUsage()
+        fun played(isLeft: Boolean): List<Pair<Int, Int>> {
+            if (gamePhase != GamePhase.PLAYING) return emptyList()
+            val dice = (if (isLeft) leftDice else rightDice) ?: return emptyList()
+            val index = if (isLeft) leftMoveIndex else rightMoveIndex
+            val rolledNow = diceRevealed && currentPlayerTurn == (if (isLeft) 1 else 2)
+            return dice.take(index + if (rolledNow) 1 else 0)
+        }
+        val p1 = played(isLeft = !isDisplaySwapped)
+        val p2 = played(isLeft = isDisplaySwapped)
+        val (p1Pips, p1Doubles) = RematchDiceUsage.pipsAndDoubles(p1)
+        val (p2Pips, p2Doubles) = RematchDiceUsage.pipsAndDoubles(p2)
+        val openingPips = if (gamePhase == GamePhase.STARTING_DICE) 0 else set.startingDicePlayer1 + set.startingDicePlayer2
+        val p1Starts = set.getFirstPlayer() == 1
+        return RematchDiceUsage(
+            p1Pairs = p1.size,
+            p2Pairs = p2.size,
+            p1Pips = p1Pips + if (p1Starts) openingPips else 0,
+            p2Pips = p2Pips + if (p1Starts) 0 else openingPips,
+            p1Doubles = p1Doubles,
+            p2Doubles = p2Doubles
+        )
+    }
+
     // Intent oluşturma yardımcısı
     fun makeDoublingIntent(accepted: Long = -1L, resigned: Long = -1L): Intent {
         val p1Can = if (leftIsP1) leftCanDouble else rightCanDouble
@@ -344,6 +390,9 @@ fun RematchDiceDisplayScreen(
             putExtra("doubling_cube_position", pos)
             if (accepted != -1L) putExtra("accepted_player_id", accepted)
             if (resigned != -1L) putExtra("resigned_player_id", resigned)
+            putExtra("is_replay", isReplayMode)
+            if (lastDoublerId != -1L) putExtra("doubler_player_id", lastDoublerId)
+            currentUsage().putInto(this)
             // ✅ Hamle pozisyonu verisi
             putExtra("total_move_count", totalMoveCount)
             putExtra("left_move_index", leftMoveIndex)
@@ -356,6 +405,14 @@ fun RematchDiceDisplayScreen(
             putExtra("timer_right_reserve_ms", rightReserveMs)
             putExtra("timer_left_move_ms", leftMoveTimeMs)
             putExtra("timer_right_move_ms", rightMoveTimeMs)
+        }
+    }
+
+    // Telefonun geri tuşu da SKOR butonu gibi davranır: küp ve zar bilgisi kaybolmaz
+    BackHandler {
+        if (!blockedByPendingDouble()) {
+            timerRunning = false
+            onDoublingResult(makeDoublingIntent())
         }
     }
 
@@ -510,6 +567,7 @@ fun RematchDiceDisplayScreen(
         // SOL ZAR AT BUTONU
         Button(
             onClick = {
+                if (blockedByPendingDouble()) return@Button
                 // ✅ Paused durumda: sırası olan kişi basarsa resume
                 if (effectiveUseTimer && timerPaused && gamePhase != GamePhase.STARTING_DICE) {
                     if (currentPlayerTurn == 1) {
@@ -522,11 +580,8 @@ fun RematchDiceDisplayScreen(
                     // ✅ AÇILIŞ ZAR: Açılış zarları zaten currentDiceSet'de var
                     if (!effectiveUseTimer && !useSingleButtonForTimerAndDice) {
                         // Manuel mod: Açılış zarları göster ve karşılaştır
-                        val startingDice1 = currentDiceSet?.startingDicePlayer1 ?: 1
-                        val startingDice2 = currentDiceSet?.startingDicePlayer2 ?: 2
-                        
                         // İlk oyuncu belirle (büyük atan)
-                        currentPlayerTurn = if (startingDice1 > startingDice2) 1 else 2
+                        currentPlayerTurn = firstPlayer
                         gamePhase = GamePhase.FIRST_MOVE
                     } else {
                         advanceToNextDice()
@@ -727,6 +782,7 @@ fun RematchDiceDisplayScreen(
                                             onClick = {
                                                 prevCubeValue = cubeValue; prevCubePos = cubePos; prevLeftCanDouble = leftCanDouble; prevRightCanDouble = rightCanDouble
                                                 cubeValue *= 2; leftCanDouble = false
+                                                prevDoublerId = lastDoublerId; lastDoublerId = leftPlayerId
                                                 cubePos = CubePos.LEFT_OFFER
                                                 Toast.makeText(context, "$leftPlayerName katlama teklifi: x$cubeValue", Toast.LENGTH_SHORT).show()
                                             },
@@ -744,6 +800,7 @@ fun RematchDiceDisplayScreen(
                                             onClick = {
                                                 prevCubeValue = cubeValue; prevCubePos = cubePos; prevLeftCanDouble = leftCanDouble; prevRightCanDouble = rightCanDouble
                                                 cubeValue *= 2; leftCanDouble = false
+                                                prevDoublerId = lastDoublerId; lastDoublerId = leftPlayerId
                                                 cubePos = CubePos.LEFT_OFFER
                                                 Toast.makeText(context, "$leftPlayerName katlama teklifi: x$cubeValue", Toast.LENGTH_SHORT).show()
                                             },
@@ -773,7 +830,7 @@ fun RematchDiceDisplayScreen(
                                         shape = RoundedCornerShape(8.dp)
                                     ) { Text("PES", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                                     Button(
-                                        onClick = { cubeValue = prevCubeValue; cubePos = prevCubePos; leftCanDouble = prevLeftCanDouble; rightCanDouble = prevRightCanDouble },
+                                        onClick = { lastDoublerId = prevDoublerId; cubeValue = prevCubeValue; cubePos = prevCubePos; leftCanDouble = prevLeftCanDouble; rightCanDouble = prevRightCanDouble },
                                         colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.2f)),
                                         modifier = Modifier.height(44.dp).widthIn(min = 93.dp), contentPadding = PaddingValues(horizontal = 10.dp),
                                         shape = RoundedCornerShape(8.dp)
@@ -820,6 +877,7 @@ fun RematchDiceDisplayScreen(
                                             onClick = {
                                                 prevCubeValue = cubeValue; prevCubePos = cubePos; prevLeftCanDouble = leftCanDouble; prevRightCanDouble = rightCanDouble
                                                 cubeValue *= 2; rightCanDouble = false
+                                                prevDoublerId = lastDoublerId; lastDoublerId = rightPlayerId
                                                 cubePos = CubePos.RIGHT_OFFER
                                                 Toast.makeText(context, "$rightPlayerName katlama teklifi: x$cubeValue", Toast.LENGTH_SHORT).show()
                                             },
@@ -839,6 +897,7 @@ fun RematchDiceDisplayScreen(
                                             onClick = {
                                                 prevCubeValue = cubeValue; prevCubePos = cubePos; prevLeftCanDouble = leftCanDouble; prevRightCanDouble = rightCanDouble
                                                 cubeValue *= 2; rightCanDouble = false
+                                                prevDoublerId = lastDoublerId; lastDoublerId = rightPlayerId
                                                 cubePos = CubePos.RIGHT_OFFER
                                                 Toast.makeText(context, "$rightPlayerName katlama teklifi: x$cubeValue", Toast.LENGTH_SHORT).show()
                                             },
@@ -852,7 +911,7 @@ fun RematchDiceDisplayScreen(
                                 CubePos.LEFT_OFFER -> {
                                     // Sol teklif etti, sağ cevap veriyor
                                     Button(
-                                        onClick = { cubeValue = prevCubeValue; cubePos = prevCubePos; leftCanDouble = prevLeftCanDouble; rightCanDouble = prevRightCanDouble },
+                                        onClick = { lastDoublerId = prevDoublerId; cubeValue = prevCubeValue; cubePos = prevCubePos; leftCanDouble = prevLeftCanDouble; rightCanDouble = prevRightCanDouble },
                                         colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.2f)),
                                         modifier = Modifier.height(44.dp).widthIn(min = 93.dp), contentPadding = PaddingValues(horizontal = 10.dp),
                                         shape = RoundedCornerShape(8.dp)
@@ -1005,6 +1064,11 @@ fun RematchDiceDisplayScreen(
                                     fontSize = 18.sp,
                                     modifier = Modifier.clickable {
                                         isDisplaySwapped = !isDisplaySwapped
+                                        // Küp ve katlama hakları oyuncuyla birlikte taraf değiştirir
+                                        leftCanDouble = rightCanDouble.also { rightCanDouble = leftCanDouble }
+                                        prevLeftCanDouble = prevRightCanDouble.also { prevRightCanDouble = prevLeftCanDouble }
+                                        cubePos = cubePos.mirrored()
+                                        prevCubePos = prevCubePos.mirrored()
                                         // Sıra ve move index'leri de çevir
                                         currentPlayerTurn = 3 - currentPlayerTurn
                                         val tmpLeft = leftMoveIndex
@@ -1061,6 +1125,7 @@ fun RematchDiceDisplayScreen(
                 // ÖNCEKİ butonu
                 Button(
                     onClick = {
+                        if (blockedByPendingDouble()) return@Button
                         // Timer durumunu koru - geri alırken timer duraklatılsın
                         if (effectiveUseTimer && timerRunning) {
                             timerRunning = false
@@ -1114,6 +1179,7 @@ fun RematchDiceDisplayScreen(
                 // EL BİTTİ butonu (ortada, vurgulu)
                 Button(
                     onClick = {
+                        if (blockedByPendingDouble()) return@Button
                         timerRunning = false
                         showGameEndScoring = true
                     },
@@ -1132,6 +1198,7 @@ fun RematchDiceDisplayScreen(
                 // SKORBOARD butonu
                 Button(
                     onClick = {
+                        if (blockedByPendingDouble()) return@Button
                         timerRunning = false
                         onDoublingResult(makeDoublingIntent())
                     },
@@ -1150,6 +1217,7 @@ fun RematchDiceDisplayScreen(
         // SAĞ ZAR AT BUTONU
         Button(
             onClick = {
+                if (blockedByPendingDouble()) return@Button
                 // ✅ Paused durumda: sırası olan kişi basarsa resume
                 if (effectiveUseTimer && timerPaused && gamePhase != GamePhase.STARTING_DICE) {
                     if (currentPlayerTurn == 2) {
@@ -1162,11 +1230,8 @@ fun RematchDiceDisplayScreen(
                     // ✅ AÇILIŞ ZAR: Açılış zarları zaten currentDiceSet'de var
                     if (!effectiveUseTimer && !useSingleButtonForTimerAndDice) {
                         // Manuel mod: Açılış zarları göster ve karşılaştır
-                        val startingDice1 = currentDiceSet?.startingDicePlayer1 ?: 1
-                        val startingDice2 = currentDiceSet?.startingDicePlayer2 ?: 2
-                        
                         // İlk oyuncu belirle (büyük atan)
-                        currentPlayerTurn = if (startingDice1 > startingDice2) 1 else 2
+                        currentPlayerTurn = firstPlayer
                         gamePhase = GamePhase.FIRST_MOVE
                     } else {
                         advanceToNextDice()
@@ -1486,7 +1551,9 @@ fun RematchDiceDisplayScreen(
                         val resultIntent = makeDoublingIntent().apply {
                             putExtra("game_ended", true)
                             putExtra("winner_is_left", !timeExpiredIsLeft)
+                            putExtra("winner_player_id", if (timeExpiredIsLeft) rightPlayerId else leftPlayerId)
                             putExtra("score_points", 1) // Küp x1
+                            putExtra("doubling_cube_value", 1) // Skorboard puanı küple çarpar
                             putExtra("score_type", "SINGLE")
                         }
                         onDoublingResult(resultIntent)

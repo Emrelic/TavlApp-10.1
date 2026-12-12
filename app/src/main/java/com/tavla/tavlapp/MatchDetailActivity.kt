@@ -213,7 +213,11 @@ fun MatchHeader(match: Match, player1Name: String, player2Name: String) {
         }
 
         // Kazanan bilgisi
-        val winnerName = if (match.winnerId == match.player1Id) player1Name else player2Name
+        val winnerName = when (match.winnerId) {
+            match.player1Id -> player1Name
+            match.player2Id -> player2Name
+            else -> "Sonuçlanmadı"
+        }
         Text(
             text = "Kazanan: $winnerName",
             fontWeight = FontWeight.Bold,

@@ -4,11 +4,12 @@ package com.tavla.tavlapp
 object WinTypeUtils {
     // Round'dan display tipini al
     fun getDisplayType(round: Round): String {
-        val prefix = if (round.isDouble) "${round.doubleValue}" else ""
+        val prefix = if (round.isDouble && round.doubleValue > 1) "${round.doubleValue}" else ""
         val suffix = when (round.winType) {
             "SINGLE" -> "T"
             "MARS" -> "M"
             "BACKGAMMON" -> "B"
+            "RESIGN" -> "P"
             else -> "?"
         }
         return "$prefix$suffix"
@@ -23,6 +24,7 @@ object WinTypeUtils {
             "T" -> "Tekli"
             "M" -> "Mars"
             "B" -> "Backgammon"
+            "P" -> "Pes"
             else -> letter
         }
 

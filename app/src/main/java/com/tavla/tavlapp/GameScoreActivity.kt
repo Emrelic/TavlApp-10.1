@@ -300,6 +300,10 @@ fun GameScreen(
         val isPostCrawford: Boolean,
         val currentDiceSetNumber: Int,
         val diceSetHistory: List<String>,
+        val lastDoublerPlayerId: Long?,
+        val rematchGameIndex: Int,
+        val diceUsage: RematchDiceUsage,
+        val isRound: Boolean,   // true: el sonucu (DB kaydı var), false: sadece katlama işlemi
         val timestamp: Long = System.currentTimeMillis()
     )
     
@@ -308,15 +312,18 @@ fun GameScreen(
     // ✅ Zar ekranından gelen el bitimi flag'leri (delayed processing - launcher'lardan önce tanımlanmalı)
     var pendingDiceGameEnd by remember { mutableStateOf(false) }
     var pendingDiceWinnerIsLeft by remember { mutableStateOf(false) }
-    var pendingDiceScorePoints by remember { mutableIntStateOf(0) }
     var pendingDiceScoreType by remember { mutableStateOf("") }
-    var pendingDiceIsRematch by remember { mutableStateOf(false) }
+
+    // Bu elde son katlayan oyuncu (rövanş istatistiği)
+    var rematchLastDoublerPlayerId by remember { mutableStateOf<Long?>(null) }
 
     // ✅ ZAR EKRANI RESULT LAUNCHER - Katlama sonuçlarını al
     val diceActivityLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
+        // Eski bir zar setini izleme ekranı devam eden oyunu değiştirmemeli
+        val isReplayResult = result.data?.getBooleanExtra("is_replay", false) ?: false
+        if (result.resultCode == Activity.RESULT_OK && !isReplayResult) {
             val data = result.data
             val doublingResult = data?.getIntExtra("doubling_cube_value", doublingCubeValue) ?: doublingCubeValue
             val player1CanDoubleResult = data?.getBooleanExtra("player1_can_double", player1CanDouble) ?: player1CanDouble
@@ -359,7 +366,6 @@ fun GameScreen(
             if (gameEnded && scorePoints > 0) {
                 pendingDiceGameEnd = true
                 pendingDiceWinnerIsLeft = winnerIsLeft
-                pendingDiceScorePoints = scorePoints
                 pendingDiceScoreType = scoreType
             }
 
@@ -382,8 +388,7 @@ fun GameScreen(
             if (resignedPlayerId != -1L && !gameEnded) {
                 pendingDiceGameEnd = true
                 pendingDiceWinnerIsLeft = resignedPlayerId != player1Id // winner is the other player
-                pendingDiceScorePoints = doublingCubeValue
-                pendingDiceScoreType = "SINGLE"
+                pendingDiceScoreType = "RESIGN"
             }
 
             if (acceptedPlayerId != -1L) {
@@ -397,7 +402,9 @@ fun GameScreen(
     val rematchDiceLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
+        // Eski bir zar setini izleme ekranı devam eden oyunu değiştirmemeli
+        val isReplayResult = result.data?.getBooleanExtra("is_replay", false) ?: false
+        if (result.resultCode == Activity.RESULT_OK && !isReplayResult) {
             val data = result.data
             val doublingResult = data?.getIntExtra("doubling_cube_value", doublingCubeValue) ?: doublingCubeValue
             val player1CanDoubleResult = data?.getBooleanExtra("player1_can_double", player1CanDouble) ?: player1CanDouble
@@ -420,6 +427,16 @@ fun GameScreen(
             val currentPlayerTurn = data?.getIntExtra("current_player_turn", 1) ?: 1
             val gamePhase = data?.getStringExtra("game_phase") ?: "STARTING_DICE"
             val playedSetId = data?.getStringExtra("played_set_id") ?: ""
+
+            // ✅ Zar ekranında yapılan katlamanın sahibi ve kullanılan zarlar
+            val doublerId = data?.getLongExtra("doubler_player_id", -1L) ?: -1L
+            if (doublerId != -1L) rematchLastDoublerPlayerId = doublerId
+            data?.let { RematchDiceUsage.fromIntent(it) }?.let { usage ->
+                // Zar ekranı baştan açılıp erken kapatılırsa daha uzun kayıt ezilmesin
+                if (usage.totalPairs >= RematchDiceUsage.load(context, encounterId).totalPairs) {
+                    usage.save(context, encounterId)
+                }
+            }
 
             // ✅ Timer state kaydet
             savedTimerLeftReserveMs = data?.getLongExtra("timer_left_reserve_ms", -1L) ?: -1L
@@ -444,9 +461,7 @@ fun GameScreen(
             if (gameEnded && scorePoints > 0) {
                 pendingDiceGameEnd = true
                 pendingDiceWinnerIsLeft = winnerIsLeft
-                pendingDiceScorePoints = scorePoints
                 pendingDiceScoreType = scoreType
-                pendingDiceIsRematch = true
             }
 
             // ✅ Rövanş hamle pozisyonu kaydetme (el tamamlanmadıysa)
@@ -468,9 +483,7 @@ fun GameScreen(
             if (resignedPlayerId != -1L && !gameEnded) {
                 pendingDiceGameEnd = true
                 pendingDiceWinnerIsLeft = resignedPlayerId != player1Id
-                pendingDiceScorePoints = doublingCubeValue
-                pendingDiceScoreType = "SINGLE"
-                pendingDiceIsRematch = true
+                pendingDiceScoreType = "RESIGN"
             }
 
             if (acceptedPlayerId != -1L) {
@@ -497,12 +510,6 @@ fun GameScreen(
     var rematchCurrentRound by remember { mutableIntStateOf(1) }
     var rematchPartyIndex by remember { mutableIntStateOf(0) }
     var rematchGameIndex by remember { mutableIntStateOf(0) }
-    var rematchDicePairsUsed by remember { mutableIntStateOf(0) }
-    var rematchLastDoublerPlayerId by remember { mutableStateOf<Long?>(null) }
-    var rematchLeftDiceTotal by remember { mutableIntStateOf(0) }
-    var rematchRightDiceTotal by remember { mutableIntStateOf(0) }
-    var rematchLeftDoublesCount by remember { mutableIntStateOf(0) }
-    var rematchRightDoublesCount by remember { mutableIntStateOf(0) }
     var rematchUndoStack by remember { mutableStateOf(listOf<Long>()) }
 
     // Pip input dialog
@@ -572,14 +579,6 @@ fun GameScreen(
                     encounterId, roundNumber = encounter.currentRound, partyIndex = encounter.currentPartyIndex
                 )
                 currentRound = gamesInParty.size
-
-                // SharedPreferences'dan zar verilerini oku
-                val prefs = context.getSharedPreferences("rematch_prefs", android.content.Context.MODE_PRIVATE)
-                rematchDicePairsUsed = prefs.getInt("dice_pairs_used_${encounterId}", 0)
-                rematchLeftDiceTotal = prefs.getInt("left_dice_total_${encounterId}", 0)
-                rematchRightDiceTotal = prefs.getInt("right_dice_total_${encounterId}", 0)
-                rematchLeftDoublesCount = prefs.getInt("left_doubles_count_${encounterId}", 0)
-                rematchRightDoublesCount = prefs.getInt("right_doubles_count_${encounterId}", 0)
             }
         }
     }
@@ -706,7 +705,7 @@ fun GameScreen(
     }
     
     // ✅ TAM GERİ ALMA FONKSİYONLARI
-    fun captureGameState(): GameStateSnapshot {
+    fun captureGameState(isRound: Boolean): GameStateSnapshot {
         return GameStateSnapshot(
             player1Score = player1Score,
             player2Score = player2Score,
@@ -721,18 +720,16 @@ fun GameScreen(
             crawfordGamePlayed = crawfordGamePlayed,
             isPostCrawford = isPostCrawford,
             currentDiceSetNumber = currentDiceSetNumber,
-            diceSetHistory = diceSetHistory.toList()
+            diceSetHistory = diceSetHistory.toList(),
+            lastDoublerPlayerId = rematchLastDoublerPlayerId,
+            rematchGameIndex = rematchGameIndex,
+            diceUsage = if (isRematchMode) RematchDiceUsage.load(context, encounterId) else RematchDiceUsage(),
+            isRound = isRound
         )
     }
-    
-    fun saveGameStateSnapshot() {
-        val snapshot = captureGameState()
-        gameStateHistory.add(snapshot)
-        
-        // En fazla 50 snapshot tut (hafıza optimizasyonu)
-        if (gameStateHistory.size > 50) {
-            gameStateHistory.removeAt(0)
-        }
+
+    fun pushSnapshot(isRound: Boolean) {
+        gameStateHistory = (gameStateHistory + captureGameState(isRound)).toMutableList()
     }
     
     fun restoreGameState(snapshot: GameStateSnapshot) {
@@ -750,9 +747,35 @@ fun GameScreen(
         isPostCrawford = snapshot.isPostCrawford
         currentDiceSetNumber = snapshot.currentDiceSetNumber
         diceSetHistory = snapshot.diceSetHistory.toMutableList()
-        
+        rematchLastDoublerPlayerId = snapshot.lastDoublerPlayerId
+        showPlayer1DoublingMenu = false
+        showPlayer2DoublingMenu = false
+        if (isRematchMode) snapshot.diceUsage.save(context, encounterId)
+
         // UI'yi yeniden çiz
         recomposeKey++
+    }
+
+    // Katlama teklifi cevaplanmadan (Kabul / Pes / İptal) başka işlem yapılamaz
+    val isDoublePending = showPlayer1DoublingMenu || showPlayer2DoublingMenu
+    fun blockedByPendingDouble(): Boolean {
+        if (!showPlayer1DoublingMenu && !showPlayer2DoublingMenu) return false
+        Toast.makeText(context, "Önce katlama teklifi cevaplanmalı: Kabul, Pes veya İptal", Toast.LENGTH_SHORT).show()
+        return true
+    }
+
+    // Cevapsız/pes edilen teklifi geri sarar: küp, pozisyon ve haklar teklif öncesine döner
+    fun restoreCubeBeforeOffer() {
+        val offerSnapshot = gameStateHistory.lastOrNull()?.takeIf { !it.isRound }
+        doublingCubeValue = previousDoublingCubeValue
+        doublingCubePosition = previousDoublingCubePosition
+        if (offerSnapshot != null) {
+            player1CanDouble = offerSnapshot.player1CanDouble
+            player2CanDouble = offerSnapshot.player2CanDouble
+            gameStateHistory = gameStateHistory.dropLast(1).toMutableList()
+        }
+        showPlayer1DoublingMenu = false
+        showPlayer2DoublingMenu = false
     }
 
     // Maç sona erdiğinde yapılacak işlemler
@@ -772,17 +795,23 @@ fun GameScreen(
             winnerScore = player1Score
             loserName = player2Name
             loserScore = player2Score
-        } else {
+        } else if (player2Score > player1Score) {
             winnerName = player2Name
             winnerScore = player2Score
             loserName = player1Name
             loserScore = player1Score
+        } else {
+            // Berabere: kimseye galibiyet yazılmaz
+            winnerName = "Yok (berabere)"
+            winnerScore = player1Score
+            loserName = "Yok (berabere)"
+            loserScore = player2Score
         }
 
         // Mac bitis islemini logla
         dbHelper.addActivityLog(
             actionType = ActionTypes.GAME_END,
-            description = "Mac bitti: $winnerName kazandi ($winnerScore - $loserScore)",
+            description = if (player1Score == player2Score) "Mac berabere bitti ($winnerScore - $loserScore)" else "Mac bitti: $winnerName kazandi ($winnerScore - $loserScore)",
             player1Name = player1Name,
             player2Name = player2Name,
             matchId = matchId,
@@ -840,9 +869,18 @@ fun GameScreen(
             undoStack = rematchUndoStack
         )
 
-        val totalGamesPlayed = rematchGameIndex + 1
-        val partyWinnerId = if (player1Score >= player2Score) player1Id else player2Id
-        val partyWinnerName = if (player1Score >= player2Score) player1Name else player2Name
+        // Elle sonlandırmada (kayıt yok) devam eden el oynanmış sayılmaz
+        val totalGamesPlayed = if (undoableGameResultId != -1L) rematchGameIndex + 1 else rematchGameIndex
+        val partyWinnerId: Long? = when {
+            player1Score > player2Score -> player1Id
+            player2Score > player1Score -> player2Id
+            else -> null // Berabere sonlandırılan partiye kazanan yazılmaz
+        }
+        val partyOutcome = when (partyWinnerId) {
+            player1Id -> "$player1Name kazandi"
+            player2Id -> "$player2Name kazandi"
+            else -> "Berabere"
+        }
 
         // Parti sonucunu kaydet
         dbHelper.saveRematchPartyResult(
@@ -857,10 +895,13 @@ fun GameScreen(
 
         dbHelper.addActivityLog(
             actionType = ActionTypes.REMATCH_MATCH_END,
-            description = "Parti ${rematchPartyIndex+1} bitti: $partyWinnerName kazandi ($player1Score-$player2Score)",
+            description = "Parti ${rematchPartyIndex+1} bitti: $partyOutcome ($player1Score-$player2Score)",
             player1Name = player1Name,
             player2Name = player2Name
         )
+
+        // Önceki partinin anlık görüntüleri yeni partide kullanılmamalı (parti sonu ayrıca geri alınır)
+        gameStateHistory = mutableListOf()
 
         val nextPartyIndex = rematchPartyIndex + 1
 
@@ -877,7 +918,7 @@ fun GameScreen(
             // Normal parti geçişi (aynı round içinde sonraki parti)
             dbHelper.updateEncounterProgress(encounterId, nextPartyIndex, 0)
 
-            partyEndInfo = "Parti ${rematchPartyIndex+1}: $partyWinnerName kazandi ($player1Score-$player2Score)\nParti ${nextPartyIndex+1} basliyor."
+            partyEndInfo = "Parti ${rematchPartyIndex+1}: $partyOutcome ($player1Score-$player2Score)\nParti ${nextPartyIndex+1} basliyor."
             player1Score = 0
             player2Score = 0
             currentRound = 0
@@ -923,6 +964,7 @@ fun GameScreen(
             rematchPartyIndex = snap.partyIndex
             rematchGameIndex = snap.gameIndex
             rematchUndoStack = if (snap.gameResultId != -1L) snap.undoStack.dropLast(1) else snap.undoStack
+            gameStateHistory = mutableListOf()
 
             val (p1Score, p2Score) = dbHelper.getPartyScore(encounterId, snap.partyIndex, snap.roundNumber)
             player1Score = p1Score
@@ -975,14 +1017,8 @@ fun GameScreen(
     fun executeRematchAddRound(playerId: Long, playerName: String, winType: String, score: Int) {
         val finalScore = score * doublingCubeValue
 
-        // SharedPreferences'dan zar verilerini KAYDETME ANINDA oku
-        // (Zar ekranından döndükten sonra güncel değerleri almak için)
-        val prefs = context.getSharedPreferences("rematch_prefs", android.content.Context.MODE_PRIVATE)
-        rematchDicePairsUsed = prefs.getInt("dice_pairs_used_${encounterId}", 0)
-        rematchLeftDiceTotal = prefs.getInt("left_dice_total_${encounterId}", 0)
-        rematchRightDiceTotal = prefs.getInt("right_dice_total_${encounterId}", 0)
-        rematchLeftDoublesCount = prefs.getInt("left_doubles_count_${encounterId}", 0)
-        rematchRightDoublesCount = prefs.getInt("right_doubles_count_${encounterId}", 0)
+        // Zar ekranının yazdığı kullanım bilgisini KAYDETME ANINDA oku
+        val usage = RematchDiceUsage.load(context, encounterId)
 
         // Oyuncu1 her zaman left, Oyuncu2 her zaman right (mantıksal)
         // Display swap ekran gösterimini değiştirir ama veri kaydını ETKİLEMEZ
@@ -1001,13 +1037,16 @@ fun GameScreen(
             cubeValue = doublingCubeValue,
             finalScore = finalScore,
             loserPipCount = pipCountInput.toIntOrNull() ?: 0,
-            dicePairsUsed = rematchDicePairsUsed,
+            dicePairsUsed = usage.p1Pairs + usage.p2Pairs,
             doublerPlayerId = rematchLastDoublerPlayerId,
-            leftDiceTotal = rematchLeftDiceTotal,
-            rightDiceTotal = rematchRightDiceTotal,
-            leftDoublesCount = rematchLeftDoublesCount,
-            rightDoublesCount = rematchRightDoublesCount
+            leftDiceTotal = usage.p1Pips,
+            rightDiceTotal = usage.p2Pips,
+            leftDoublesCount = usage.p1Doubles,
+            rightDoublesCount = usage.p2Doubles,
+            leftPairsUsed = usage.p1Pairs,
+            rightPairsUsed = usage.p2Pairs
         )
+        RematchDiceUsage().save(context, encounterId)
 
         if (resultId != -1L) {
             rematchUndoStack = rematchUndoStack + resultId
@@ -1032,12 +1071,7 @@ fun GameScreen(
         showPlayer2DoublingMenu = false
 
         pipCountInput = ""
-        rematchDicePairsUsed = 0
         rematchLastDoublerPlayerId = null
-        rematchLeftDiceTotal = 0
-        rematchRightDiceTotal = 0
-        rematchLeftDoublesCount = 0
-        rematchRightDoublesCount = 0
 
         handleCrawfordGameEnd()
         checkCrawfordStatus()
@@ -1046,6 +1080,7 @@ fun GameScreen(
             "SINGLE" -> "Tek"
             "MARS" -> "Mars"
             "BACKGAMMON" -> "Backgammon"
+            "RESIGN" -> "Pes"
             else -> winType
         }
         dbHelper.addActivityLog(
@@ -1067,46 +1102,11 @@ fun GameScreen(
         }
     }
 
-    // ✅ Zar ekranından gelen el bitimi/pes işlemlerini delayed olarak işle
-    LaunchedEffect(pendingDiceGameEnd) {
-        if (pendingDiceGameEnd) {
-            pendingDiceGameEnd = false
-            if (pendingDiceIsRematch) {
-                // pendingDiceWinnerIsLeft artık doğrudan player1 mi kontrolü (winner_player_id sayesinde)
-                val winnerId = if (pendingDiceWinnerIsLeft) player1Id else player2Id
-                val winnerName = if (pendingDiceWinnerIsLeft) player1Name else player2Name
-                val rawScore = when (pendingDiceScoreType) {
-                    "SINGLE" -> 1
-                    "MARS" -> 2
-                    "BACKGAMMON" -> 3
-                    else -> 1
-                }
-                executeRematchAddRound(winnerId, winnerName, pendingDiceScoreType, rawScore)
-            } else {
-                if (pendingDiceWinnerIsLeft) {
-                    player1Score += pendingDiceScorePoints
-                } else {
-                    player2Score += pendingDiceScorePoints
-                }
-                doublingCubeValue = 1
-                doublingCubePosition = DoublingCubePosition.CENTER
-                player1CanDouble = true
-                player2CanDouble = true
-                handleCrawfordGameEnd()
-                checkCrawfordStatus()
-                val winnerName = if (pendingDiceWinnerIsLeft) player1Name else player2Name
-                Toast.makeText(context, "$winnerName kazandı: ${pendingDiceScoreType} (+${pendingDiceScorePoints} puan)", Toast.LENGTH_LONG).show()
-            }
-            pendingDiceIsRematch = false
-        }
-    }
-
     // ✅ Gerçek round ekleme işlemi (onay sonrası veya maç bitmeyecekse direkt çağrılır)
     fun executeAddRound(playerId: Long, playerName: String, winType: String, score: Int) {
         // ✅ İşlem öncesi oyun durumunu kaydet
-        val gameSnapshot = captureGameState()
-        gameStateHistory.add(gameSnapshot)
-        
+        pushSnapshot(isRound = true)
+
         // === RÖVANŞLI MOD ===
         if (isRematchMode) {
             executeRematchAddRound(playerId, playerName, winType, score)
@@ -1145,6 +1145,7 @@ fun GameScreen(
             "SINGLE" -> "Tek"
             "MARS" -> "Mars"
             "BACKGAMMON" -> "Backgammon"
+            "RESIGN" -> "Pes"
             else -> winType
         }
         dbHelper.addActivityLog(
@@ -1192,6 +1193,8 @@ fun GameScreen(
 
     // ✅ GÜNCELLENMİŞ: El ekle ve skoru güncelle (onay sistemi ile)
     fun addRound(playerId: Long, playerName: String, winType: String, score: Int) {
+        if (blockedByPendingDouble()) return
+
         // Küp değeri ile çarparak gerçek skoru hesapla
         val finalScore = score * doublingCubeValue
 
@@ -1244,35 +1247,66 @@ fun GameScreen(
         }
     }
 
+    // ✅ Zar ekranından gelen el bitimi/pes işlemlerini delayed olarak işle
+    // Skorboard butonlarıyla aynı yoldan geçer: DB kaydı, geri alma ve maç sonu kontrolü dahil
+    LaunchedEffect(pendingDiceGameEnd) {
+        if (pendingDiceGameEnd) {
+            pendingDiceGameEnd = false
+            val winnerId = if (pendingDiceWinnerIsLeft) player1Id else player2Id
+            val winnerName = if (pendingDiceWinnerIsLeft) player1Name else player2Name
+            val rawScore = when (pendingDiceScoreType) {
+                "MARS" -> 2
+                "BACKGAMMON" -> 3
+                else -> 1 // SINGLE, RESIGN
+            }
+            if (isRematchMode) {
+                executeAddRound(winnerId, winnerName, pendingDiceScoreType, rawScore)
+            } else {
+                addRound(winnerId, winnerName, pendingDiceScoreType, rawScore) // maç bitiyorsa onay ister
+            }
+        }
+    }
+
     // ✅ Son hamleyi TAM geri al - Snapshot sistemi ile
     fun undoLastRound() {
+        if (blockedByPendingDouble()) return
+
         // ✅ Önce snapshot gerisini dene
-        if (gameStateHistory.isNotEmpty()) {
-            val lastSnapshot = gameStateHistory.last()
+        val lastSnapshot = gameStateHistory.lastOrNull()
+        if (lastSnapshot != null) {
+            // El sonucu geri alınıyorsa önce DB kaydını sil. Katlama geri almada DB'ye DOKUNMA:
+            // aksi halde bir önceki elin kaydı silinirdi.
+            if (lastSnapshot.isRound) {
+                val deleted = if (isRematchMode) {
+                    rematchUndoStack.lastOrNull()?.let { dbHelper.deleteRematchGameResult(it) } ?: 0
+                } else {
+                    undoStack.lastOrNull()?.let { dbHelper.deleteRound(it) } ?: 0
+                }
+                if (deleted <= 0) {
+                    Toast.makeText(context, "Geri alma başarısız", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                if (isRematchMode) {
+                    rematchUndoStack = rematchUndoStack.dropLast(1)
+                    rematchGameIndex = lastSnapshot.rematchGameIndex
+                    dbHelper.updateEncounterProgress(encounterId, rematchPartyIndex, rematchGameIndex)
+                } else {
+                    undoStack = undoStack.dropLast(1)
+                }
+            }
+
             gameStateHistory = gameStateHistory.dropLast(1).toMutableList()
             restoreGameState(lastSnapshot)
-            
-            // Veritabanından da geri al (eğer varsa)
-            if (isRematchMode && rematchUndoStack.isNotEmpty()) {
-                val lastResultId = rematchUndoStack.last()
-                dbHelper.deleteRematchGameResult(lastResultId)
-                rematchUndoStack = rematchUndoStack.dropLast(1)
-            } else if (!isRematchMode && undoStack.isNotEmpty()) {
-                val lastRoundId = undoStack.last()
-                dbHelper.deleteRound(lastRoundId)
-                undoStack = undoStack.dropLast(1)
-            }
-            
-            // Activity log'a kaydet
+
+            val undoneText = if (lastSnapshot.isRound) "Son el geri alındı" else "Son katlama geri alındı"
             dbHelper.addActivityLog(
                 actionType = ActionTypes.SCORE_UNDO,
-                description = "Son işlem tamamen geri alındı (Snapshot #${gameStateHistory.size + 1})",
+                description = undoneText,
                 player1Name = player1Name,
                 player2Name = player2Name,
                 matchId = if (isRematchMode) -1 else matchId
             )
-            
-            Toast.makeText(context, "Son işlem tamamen geri alındı", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, undoneText, Toast.LENGTH_SHORT).show()
             return
         }
         
@@ -1383,9 +1417,8 @@ fun GameScreen(
     fun player1OfferDouble() {
         if (player1CanDouble) {
             // ✅ Katlama teklifi öncesi oyun durumunu kaydet
-            val gameSnapshot = captureGameState()
-            gameStateHistory.add(gameSnapshot)
-            
+            pushSnapshot(isRound = false)
+
             // Tekliften önceki değerleri kaydet
             previousDoublingCubeValue = doublingCubeValue
             previousDoublingCubePosition = doublingCubePosition
@@ -1411,9 +1444,8 @@ fun GameScreen(
     fun player2OfferDouble() {
         if (player2CanDouble) {
             // ✅ Katlama teklifi öncesi oyun durumunu kaydet
-            val gameSnapshot = captureGameState()
-            gameStateHistory.add(gameSnapshot)
-            
+            pushSnapshot(isRound = false)
+
             // Tekliften önceki değerleri kaydet
             previousDoublingCubeValue = doublingCubeValue
             previousDoublingCubePosition = doublingCubePosition
@@ -1437,10 +1469,7 @@ fun GameScreen(
     }
 
     fun player1AcceptDouble() {
-        // ✅ Katlama kabul öncesi oyun durumunu kaydet
-        val gameSnapshot = captureGameState()
-        gameStateHistory.add(gameSnapshot)
-        
+        // Geri Al, teklif anında alınan görüntüye döner (teklif + kabul tek işlemdir)
         doublingCubePosition = DoublingCubePosition.PLAYER1_CONTROL
         showPlayer1DoublingMenu = false
         player1CanDouble = true
@@ -1457,10 +1486,7 @@ fun GameScreen(
     }
 
     fun player2AcceptDouble() {
-        // ✅ Katlama kabul öncesi oyun durumunu kaydet
-        val gameSnapshot = captureGameState()
-        gameStateHistory.add(gameSnapshot)
-        
+        // Geri Al, teklif anında alınan görüntüye döner (teklif + kabul tek işlemdir)
         doublingCubePosition = DoublingCubePosition.PLAYER2_CONTROL
         showPlayer2DoublingMenu = false
         player2CanDouble = true
@@ -1487,13 +1513,8 @@ fun GameScreen(
             matchId = matchId
         )
 
-        // Teklif öncesi küp değeri kullanılır (mevcut değerin yarısı)
-        val previousCubeValue = doublingCubeValue / 2
-        // Küp değerini teklif öncesine çevir (addRound bu değerle çarpacak)
-        doublingCubeValue = if (previousCubeValue > 0) previousCubeValue else 1
-
-        // Menüyü kapat (addRound'dan önce, çünkü addRound da kapatıyor)
-        showPlayer1DoublingMenu = false
+        // Küpü teklif öncesine çevir ve menüyü kapat (addRound bu değerle çarpacak)
+        restoreCubeBeforeOffer()
 
         // Oyuncu 2 tek oyun (RESIGN) kazandı - addRound ile kaydet
         // Bu sayede: roundsWon artacak, veritabanına kaydedilecek, geri alınabilecek
@@ -1513,13 +1534,8 @@ fun GameScreen(
             matchId = matchId
         )
 
-        // Teklif öncesi küp değeri kullanılır (mevcut değerin yarısı)
-        val previousCubeValue = doublingCubeValue / 2
-        // Küp değerini teklif öncesine çevir (addRound bu değerle çarpacak)
-        doublingCubeValue = if (previousCubeValue > 0) previousCubeValue else 1
-
-        // Menüyü kapat (addRound'dan önce, çünkü addRound da kapatıyor)
-        showPlayer2DoublingMenu = false
+        // Küpü teklif öncesine çevir ve menüyü kapat (addRound bu değerle çarpacak)
+        restoreCubeBeforeOffer()
 
         // Oyuncu 1 tek oyun (RESIGN) kazandı - addRound ile kaydet
         // Bu sayede: roundsWon artacak, veritabanına kaydedilecek, geri alınabilecek
@@ -1538,34 +1554,10 @@ fun GameScreen(
             matchId = matchId
         )
 
-        // Önceki pozisyon ve değere dön
-        doublingCubeValue = previousDoublingCubeValue
-        doublingCubePosition = previousDoublingCubePosition
-
-        // Menüleri kapat
-        showPlayer1DoublingMenu = false
-        showPlayer2DoublingMenu = false
-
-        // Oyuncuların katlama haklarını doğru şekilde güncelle
-        when (previousDoublingCubePosition) {
-            DoublingCubePosition.CENTER -> {
-                player1CanDouble = true
-                player2CanDouble = true
-            }
-            DoublingCubePosition.PLAYER1_CONTROL -> {
-                player1CanDouble = true
-                player2CanDouble = false
-            }
-            DoublingCubePosition.PLAYER2_CONTROL -> {
-                player1CanDouble = false
-                player2CanDouble = true
-            }
-            else -> {
-                // Diğer durumlar için varsayılan ayarlar
-                player1CanDouble = true
-                player2CanDouble = true
-            }
-        }
+        // Önceki küp durumuna dön; teklif hiç yapılmamış sayılır
+        val doublerBeforeOffer = gameStateHistory.lastOrNull()?.takeIf { !it.isRound }?.lastDoublerPlayerId
+        restoreCubeBeforeOffer()
+        rematchLastDoublerPlayerId = doublerBeforeOffer
     }
 
     // Maç sonu diyaloğu
@@ -3367,7 +3359,8 @@ fun GameScreen(
                 // Geri al butonu - Her modda göster
                 Button(
                     onClick = { undoLastRound() },
-                    enabled = if (isRematchMode) rematchUndoStack.isNotEmpty() else undoStack.size > 0,
+                    enabled = gameStateHistory.isNotEmpty() ||
+                        (if (isRematchMode) rematchUndoStack.isNotEmpty() else undoStack.isNotEmpty()),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color(0xFF0D47A1),
                         disabledContainerColor = Color(0xFF1565C0).copy(alpha = 0.5f)
@@ -3443,6 +3436,7 @@ fun GameScreen(
                     if (isRematchMode) {
                         Button(
                             onClick = {
+                                if (blockedByPendingDouble()) return@Button
                                 val intent = Intent(context, RematchDiceDisplayActivity::class.java).apply {
                                     putExtra("encounter_id", encounterId)
                                     // ✅ KATLAMA SİSTEMİ PARAMETRELERİ
@@ -3515,6 +3509,7 @@ fun GameScreen(
 
                         Button(
                             onClick = {
+                                if (blockedByPendingDouble()) return@Button
                                 incrementDiceSet() // ✅ Zar setini artır
                                 // ✅ Activity Launcher ile aç
                                 val intent = Intent(context, DiceActivity::class.java).apply {
@@ -3563,8 +3558,8 @@ fun GameScreen(
                     // ✅ ZAR SETLERİNİ GÖRÜNTÜLE BUTONU
                     if (diceSetHistory.isNotEmpty()) {
                         Button(
-                            onClick = { 
-                                showDiceSetHistoryDialog = true 
+                            onClick = {
+                                if (!blockedByPendingDouble()) showDiceSetHistoryDialog = true
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color(0xFF2196F3)
@@ -3636,12 +3631,7 @@ fun GameScreen(
                 // Maçı sonlandırma butonu - Koyu kırmızı
                 Button(
                     onClick = {
-                        // Rövanşlı karşılaşmalarda ek güvenlik sorusu
-                        if (isRematchMode) {
-                            showEndMatchConfirmation = true
-                        } else {
-                            showEndMatchConfirmation = true
-                        }
+                        if (!blockedByPendingDouble()) showEndMatchConfirmation = true
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color(0xFFB71C1C)
@@ -3657,6 +3647,23 @@ fun GameScreen(
                     }
                 }
             }
+        }
+
+        // Cevap bekleyen katlama teklifi uyarısı
+        if (isDoublePending) {
+            val offererName = if (showPlayer2DoublingMenu) player1Name else player2Name
+            val responderName = if (showPlayer2DoublingMenu) player2Name else player1Name
+            Text(
+                text = "$offererName katladı (x$doublingCubeValue) — $responderName cevap vermeli",
+                color = Color.Black,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .offset(y = 32.dp) // skor butonlarının üstündeki boş satır
+                    .background(Color(0xFFFFEB3B), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            )
         }
 
         // Swap okları - Katlama zarının üstünde (⇆ alt üst)
@@ -3749,7 +3756,8 @@ fun GameScreen(
                     putExtra("show_player1_doubling_menu", showPlayer1DoublingMenu)
                     putExtra("show_player2_doubling_menu", showPlayer2DoublingMenu)
                 }
-                context.startActivity(intent)
+                // Sonuç (katlama/pes) skorboarda dönsün diye launcher ile açılır
+                diceActivityLauncher.launch(intent)
                 Toast.makeText(context, "Zar ekranı açılıyor...", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
                 Toast.makeText(context, "Zar ekranı açılamadı: ${e.message}", Toast.LENGTH_LONG).show()
@@ -3835,8 +3843,8 @@ fun GameScreen(
                                             val intent = Intent(context, RematchDiceDisplayActivity::class.java).apply {
                                                 putExtra("encounter_id", encounterId)
                                                 putExtra("doubling_cube_value", if (isCurrentSet) doublingCubeValue else 1)
-                                                putExtra("player1_can_double", true)
-                                                putExtra("player2_can_double", true)
+                                                putExtra("player1_can_double", if (isCurrentSet) player1CanDouble else true)
+                                                putExtra("player2_can_double", if (isCurrentSet) player2CanDouble else true)
                                                 putExtra("is_crawford_game", isCrawfordGame)
                                                 putExtra("player1_name", player1Name)
                                                 putExtra("player2_name", player2Name)
@@ -3945,8 +3953,8 @@ fun GameScreen(
                                                     val intent = Intent(context, RematchDiceDisplayActivity::class.java).apply {
                                                         putExtra("encounter_id", encounterId)
                                                         putExtra("doubling_cube_value", if (isCurrentSet) doublingCubeValue else 1)
-                                                        putExtra("player1_can_double", true)
-                                                        putExtra("player2_can_double", true)
+                                                        putExtra("player1_can_double", if (isCurrentSet) player1CanDouble else true)
+                                                        putExtra("player2_can_double", if (isCurrentSet) player2CanDouble else true)
                                                         putExtra("is_crawford_game", isCrawfordGame)
                                                         putExtra("player1_name", player1Name)
                                                         putExtra("player2_name", player2Name)
@@ -4085,13 +4093,5 @@ fun GameScreen(
         )
     }
 
-    // Aktivite sonlandığında yapılacak işlemler
-    DisposableEffect(Unit) {
-        onDispose {
-            // Rövanşlı modda finishMatch çağırma (encounter DB'de kalmalı)
-            if (!isRematchMode && !showMatchEndDialog && matchId != -1L) {
-                dbHelper.finishMatch(matchId)
-            }
-        }
-    }
+    // Not: "Maçı Sonlandır" demeden çıkılan maça kazanan yazılmaz (geçmişte "Sonuçlanmadı" görünür)
 }

@@ -5,7 +5,7 @@ data class Round(
     val matchId: Long,
     val roundNumber: Int,
     val winnerId: Long,
-    val winType: String,  // "SINGLE", "MARS", "BACKGAMMON"
+    val winType: String,  // "SINGLE", "MARS", "BACKGAMMON", "RESIGN" (pes)
     val isDouble: Boolean,
     val doubleValue: Int,  // 2, 4, 8, vb. küp değeri
     val score: Int,
@@ -14,9 +14,5 @@ data class Round(
 ){
     // Hesaplanan özellik
     val combinedWinType: String
-        get() = if (isDouble && doubleValue > 1) {
-            "$doubleValue${winType.first()}"
-        } else {
-            "${winType.first()}"
-        }
+        get() = WinTypeUtils.getDisplayType(this)
 }

@@ -11,7 +11,7 @@ import java.util.Locale
 class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
 
     companion object {
-        private const val DATABASE_VERSION = 11
+        private const val DATABASE_VERSION = 12
         private const val DATABASE_NAME = "TavlaScoreboard.db"
 
         // Tablo adları
@@ -231,6 +231,8 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
         private const val COLUMN_GAME_RESULT_DICE_PAIRS_USED = "dice_pairs_used"
         private const val COLUMN_GAME_RESULT_DATE = "game_date"
         private const val COLUMN_GAME_RESULT_DOUBLER_ID = "doubler_player_id"
+        private const val COLUMN_GAME_RESULT_LEFT_PAIRS_USED = "left_pairs_used"
+        private const val COLUMN_GAME_RESULT_RIGHT_PAIRS_USED = "right_pairs_used"
         private const val COLUMN_GAME_RESULT_LEFT_DICE_TOTAL = "left_dice_total"
         private const val COLUMN_GAME_RESULT_RIGHT_DICE_TOTAL = "right_dice_total"
         private const val COLUMN_GAME_RESULT_LEFT_DOUBLES = "left_doubles_count"
@@ -464,6 +466,8 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
                 $COLUMN_GAME_RESULT_RIGHT_DICE_TOTAL INTEGER DEFAULT 0,
                 $COLUMN_GAME_RESULT_LEFT_DOUBLES INTEGER DEFAULT 0,
                 $COLUMN_GAME_RESULT_RIGHT_DOUBLES INTEGER DEFAULT 0,
+                $COLUMN_GAME_RESULT_LEFT_PAIRS_USED INTEGER DEFAULT 0,
+                $COLUMN_GAME_RESULT_RIGHT_PAIRS_USED INTEGER DEFAULT 0,
                 FOREIGN KEY($COLUMN_GAME_RESULT_ENCOUNTER_ID) REFERENCES $TABLE_REMATCH_ENCOUNTERS($COLUMN_ENCOUNTER_ID),
                 FOREIGN KEY($COLUMN_GAME_RESULT_LEFT_PLAYER_ID) REFERENCES $TABLE_PLAYERS($COLUMN_PLAYER_ID),
                 FOREIGN KEY($COLUMN_GAME_RESULT_RIGHT_PLAYER_ID) REFERENCES $TABLE_PLAYERS($COLUMN_PLAYER_ID),
@@ -610,6 +614,15 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
         // Versiyon 10'dan 11'e gecis: online_matches tablosu eklendi
         if (oldVersion < 11) {
             createOnlineMatchesTable(db)
+        }
+
+        // Versiyon 11'den 12'ye gecis: oyuncu basina kullanilan zar seti sayisi (veri silinmez)
+        if (oldVersion < 12) {
+            for (column in listOf(COLUMN_GAME_RESULT_LEFT_PAIRS_USED, COLUMN_GAME_RESULT_RIGHT_PAIRS_USED)) {
+                try {
+                    db.execSQL("ALTER TABLE $TABLE_REMATCH_GAME_RESULTS ADD COLUMN $column INTEGER DEFAULT 0")
+                } catch (e: Exception) { } // v8 oncesinden gelirken tablo zaten yeni kolonlarla olusur
+            }
         }
     }
 
@@ -1034,7 +1047,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
                     isDouble = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_IS_DOUBLE)) == 1,
                     doubleValue = if (cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_IS_DOUBLE)) == 1) {
                         when (cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_WIN_TYPE))) {
-                            "SINGLE" -> cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_ROUND_SCORE)) / 1
+                            "SINGLE", "RESIGN" -> cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_ROUND_SCORE))
                             "MARS" -> cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_ROUND_SCORE)) / 2
                             "BACKGAMMON" -> cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_ROUND_SCORE)) / 3
                             else -> 1
@@ -1273,6 +1286,13 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
                 return existingWinnerId
             }
 
+            if (player1Score == player2Score) {
+                // Berabere veya hic el oynanmamis: kazanan yazilmaz
+                cursor.close()
+                db.close()
+                return 0L
+            }
+
             val winnerId = if (player1Score > player2Score) player1Id else player2Id
             val values = ContentValues()
             values.put(COLUMN_WINNER_ID, winnerId)
@@ -1299,35 +1319,64 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
         db.close()
     }
 
+    /**
+     * Oyuncu istatistikleri dogrudan mac ve el kayitlarindan hesaplanir. player_stats sayaclari
+     * kullanilmaz: geri alinan eller ve silinen maclar sayaclardan dusmuyordu.
+     */
     fun getPlayerStats(playerId: Long): PlayerStats? {
         val db = this.readableDatabase
-        val cursor = db.rawQuery("""
-            SELECT * FROM $TABLE_PLAYER_STATS 
-            WHERE $COLUMN_STATS_PLAYER_ID = $playerId
-        """, null)
+        val id = playerId.toString()
 
-        if (cursor.moveToFirst()) {
-            val stats = PlayerStats(
-                playerId = cursor.getLong(cursor.getColumnIndexOrThrow(COLUMN_STATS_PLAYER_ID)),
-                totalMatches = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_TOTAL_MATCHES)),
-                matchesWon = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_MATCHES_WON)),
-                totalRounds = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_STATS_TOTAL_ROUNDS)),
-                roundsWon = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_ROUNDS_WON)),
-                singleWins = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_SINGLE_WINS)),
-                marsWins = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_MARS_WINS)),
-                backgammonWins = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_BACKGAMMON_WINS)),
-                doubleSingleWins = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_DOUBLE_SINGLE_WINS)),
-                doubleMarsWins = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_DOUBLE_MARS_WINS)),
-                doubleBackgammonWins = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_DOUBLE_BACKGAMMON_WINS))
+        fun counts(sql: String, vararg args: String): IntArray =
+            db.rawQuery(sql, args).use { c ->
+                c.moveToFirst()
+                IntArray(c.columnCount) { c.getInt(it) } // SUM bos kumede NULL doner, getInt 0 verir
+            }
+
+        val matches = counts("""
+            SELECT COUNT(*),
+                   SUM($COLUMN_WINNER_ID = ? AND $COLUMN_PLAYER1_SCORE <> $COLUMN_PLAYER2_SCORE)
+            FROM $TABLE_MATCHES
+            WHERE ($COLUMN_PLAYER1_ID = ? OR $COLUMN_PLAYER2_ID = ?)
+              AND EXISTS (SELECT 1 FROM $TABLE_ROUNDS r WHERE r.$COLUMN_ROUND_MATCH_ID = $TABLE_MATCHES.$COLUMN_MATCH_ID)
+        """, id, id, id)
+
+        val totalRounds = counts("""
+            SELECT COUNT(*) FROM $TABLE_ROUNDS WHERE $COLUMN_ROUND_MATCH_ID IN (
+                SELECT $COLUMN_MATCH_ID FROM $TABLE_MATCHES WHERE $COLUMN_PLAYER1_ID = ? OR $COLUMN_PLAYER2_ID = ?
             )
-            cursor.close()
-            db.close()
-            return stats
-        }
+        """, id, id)[0]
 
-        cursor.close()
+        fun typeSum(type: String, double: Int) = "SUM($COLUMN_WIN_TYPE = '$type' AND $COLUMN_IS_DOUBLE = $double)"
+        val wins = counts("""
+            SELECT COUNT(*), ${typeSum("SINGLE", 0)}, ${typeSum("MARS", 0)}, ${typeSum("BACKGAMMON", 0)},
+                   ${typeSum("SINGLE", 1)}, ${typeSum("MARS", 1)}, ${typeSum("BACKGAMMON", 1)}
+            FROM $TABLE_ROUNDS
+            WHERE $COLUMN_ROUND_WINNER_ID = ?
+              AND $COLUMN_ROUND_MATCH_ID IN (SELECT $COLUMN_MATCH_ID FROM $TABLE_MATCHES)
+        """, id)
         db.close()
-        return null
+
+        return PlayerStats(
+            playerId = playerId,
+            totalMatches = matches[0],
+            matchesWon = matches[1],
+            totalRounds = totalRounds,
+            roundsWon = wins[0],
+            singleWins = wins[1],
+            marsWins = wins[2],
+            backgammonWins = wins[3],
+            doubleSingleWins = wins[4],
+            doubleMarsWins = wins[5],
+            doubleBackgammonWins = wins[6]
+        )
+    }
+
+    /** Kazanan; sonuclanmamis veya berabere maclarda 0 (eski surum beraberlikte 2. oyuncuyu yaziyordu) */
+    private fun matchWinnerId(cursor: android.database.Cursor): Long {
+        val p1 = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_PLAYER1_SCORE))
+        val p2 = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_PLAYER2_SCORE))
+        return if (p1 == p2) 0L else cursor.getLong(cursor.getColumnIndexOrThrow(COLUMN_WINNER_ID))
     }
 
     fun getMatchDetails(matchId: Long): Match? {
@@ -1348,7 +1397,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
                 totalRounds = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_TOTAL_ROUNDS)),
                 player1RoundsWon = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_PLAYER1_ROUNDS_WON)),
                 player2RoundsWon = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_PLAYER2_ROUNDS_WON)),
-                winnerId = cursor.getLong(cursor.getColumnIndexOrThrow(COLUMN_WINNER_ID)),
+                winnerId = matchWinnerId(cursor),
                 date = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_MATCH_DATE))
             )
             cursor.close()
@@ -1381,7 +1430,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
                     totalRounds = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_TOTAL_ROUNDS)),
                     player1RoundsWon = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_PLAYER1_ROUNDS_WON)),
                     player2RoundsWon = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_PLAYER2_ROUNDS_WON)),
-                    winnerId = cursor.getLong(cursor.getColumnIndexOrThrow(COLUMN_WINNER_ID)),
+                    winnerId = matchWinnerId(cursor),
                     date = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_MATCH_DATE))
                 )
                 matchesList.add(match)
@@ -1411,6 +1460,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
             WHERE (($COLUMN_PLAYER1_ID = $player1Id AND $COLUMN_PLAYER2_ID = $player2Id)
                OR ($COLUMN_PLAYER1_ID = $player2Id AND $COLUMN_PLAYER2_ID = $player1Id))
                AND $COLUMN_WINNER_ID = $player1Id
+               AND $COLUMN_PLAYER1_SCORE <> $COLUMN_PLAYER2_SCORE
         """
         cursor = db.rawQuery(player1WinsQuery, null)
         cursor.moveToFirst()
@@ -1422,6 +1472,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
             WHERE (($COLUMN_PLAYER1_ID = $player1Id AND $COLUMN_PLAYER2_ID = $player2Id)
                OR ($COLUMN_PLAYER1_ID = $player2Id AND $COLUMN_PLAYER2_ID = $player1Id))
                AND $COLUMN_WINNER_ID = $player2Id
+               AND $COLUMN_PLAYER1_SCORE <> $COLUMN_PLAYER2_SCORE
         """
         cursor = db.rawQuery(player2WinsQuery, null)
         cursor.moveToFirst()
@@ -1465,7 +1516,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
                     isDouble = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_IS_DOUBLE)) == 1,
                     doubleValue = if (cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_IS_DOUBLE)) == 1) {
                         when (cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_WIN_TYPE))) {
-                            "SINGLE" -> cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_ROUND_SCORE)) / 1
+                            "SINGLE", "RESIGN" -> cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_ROUND_SCORE))
                             "MARS" -> cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_ROUND_SCORE)) / 2
                             "BACKGAMMON" -> cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_ROUND_SCORE)) / 3
                             else -> 1
@@ -1505,7 +1556,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
                     totalRounds = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_TOTAL_ROUNDS)),
                     player1RoundsWon = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_PLAYER1_ROUNDS_WON)),
                     player2RoundsWon = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_PLAYER2_ROUNDS_WON)),
-                    winnerId = cursor.getLong(cursor.getColumnIndexOrThrow(COLUMN_WINNER_ID)),
+                    winnerId = matchWinnerId(cursor),
                     date = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_MATCH_DATE))
                 )
                 matchesList.add(match)
@@ -1538,7 +1589,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
                     totalRounds = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_TOTAL_ROUNDS)),
                     player1RoundsWon = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_PLAYER1_ROUNDS_WON)),
                     player2RoundsWon = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_PLAYER2_ROUNDS_WON)),
-                    winnerId = cursor.getLong(cursor.getColumnIndexOrThrow(COLUMN_WINNER_ID)),
+                    winnerId = matchWinnerId(cursor),
                     date = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_MATCH_DATE))
                 )
                 matchesList.add(match)
@@ -2357,7 +2408,9 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
         leftDiceTotal: Int = 0,
         rightDiceTotal: Int = 0,
         leftDoublesCount: Int = 0,
-        rightDoublesCount: Int = 0
+        rightDoublesCount: Int = 0,
+        leftPairsUsed: Int = 0,
+        rightPairsUsed: Int = 0
     ): Long {
         val db = this.writableDatabase
         val values = ContentValues()
@@ -2381,6 +2434,8 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
         values.put(COLUMN_GAME_RESULT_RIGHT_DICE_TOTAL, rightDiceTotal)
         values.put(COLUMN_GAME_RESULT_LEFT_DOUBLES, leftDoublesCount)
         values.put(COLUMN_GAME_RESULT_RIGHT_DOUBLES, rightDoublesCount)
+        values.put(COLUMN_GAME_RESULT_LEFT_PAIRS_USED, leftPairsUsed)
+        values.put(COLUMN_GAME_RESULT_RIGHT_PAIRS_USED, rightPairsUsed)
 
         val resultId = db.insert(TABLE_REMATCH_GAME_RESULTS, null, values)
 
@@ -2527,7 +2582,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
         roundNumber: Int,
         player1Score: Int,
         player2Score: Int,
-        winnerId: Long,
+        winnerId: Long?, // null = berabere sonlandirildi
         totalGamesPlayed: Int
     ): Long {
         val db = this.writableDatabase
@@ -2544,7 +2599,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
         val resultId = db.insert(TABLE_REMATCH_PARTY_RESULTS, null, values)
 
         // Parti kazanma istatistiklerini guncelle
-        if (resultId != -1L) {
+        if (resultId != -1L && winnerId != null) {
             updateRematchPartyStats(encounterId, winnerId, roundNumber, db)
         }
 
@@ -2777,7 +2832,9 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
                     leftDiceTotal = try { cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_GAME_RESULT_LEFT_DICE_TOTAL)) } catch (e: Exception) { 0 },
                     rightDiceTotal = try { cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_GAME_RESULT_RIGHT_DICE_TOTAL)) } catch (e: Exception) { 0 },
                     leftDoublesCount = try { cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_GAME_RESULT_LEFT_DOUBLES)) } catch (e: Exception) { 0 },
-                    rightDoublesCount = try { cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_GAME_RESULT_RIGHT_DOUBLES)) } catch (e: Exception) { 0 }
+                    rightDoublesCount = try { cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_GAME_RESULT_RIGHT_DOUBLES)) } catch (e: Exception) { 0 },
+                    leftPairsUsed = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_GAME_RESULT_LEFT_PAIRS_USED)),
+                    rightPairsUsed = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_GAME_RESULT_RIGHT_PAIRS_USED))
                 )
                 resultsList.add(result)
             } while (cursor.moveToNext())

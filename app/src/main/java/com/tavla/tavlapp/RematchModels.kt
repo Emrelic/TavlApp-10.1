@@ -1,5 +1,8 @@
 package com.tavla.tavlapp
 
+import android.content.Context
+import android.content.Intent
+
 /**
  * Rovansli Karsilasma (Rematch Encounter) veri modelleri
  *
@@ -92,8 +95,59 @@ data class RematchGameResult(
     val leftDiceTotal: Int = 0,         // Sol oyuncunun toplam zar birimi
     val rightDiceTotal: Int = 0,        // Sag oyuncunun toplam zar birimi
     val leftDoublesCount: Int = 0,      // Sol oyuncunun çift zar sayisi (çare)
-    val rightDoublesCount: Int = 0      // Sag oyuncunun çift zar sayisi (çare)
+    val rightDoublesCount: Int = 0,     // Sag oyuncunun çift zar sayisi (çare)
+    val leftPairsUsed: Int = 0,         // Sol oyuncunun kullandigi zar seti sayisi
+    val rightPairsUsed: Int = 0         // Sag oyuncunun kullandigi zar seti sayisi
 )
+
+/**
+ * Devam eden elde kullanilan zarlar. Oyuncu 1/2 bazlidir (ekrandaki sol/sag degil).
+ * Pairs: zar setinden kullanilan cift zar; acilis zari setten gelmedigi icin yalnizca Pips'e eklenir.
+ */
+data class RematchDiceUsage(
+    val p1Pairs: Int = 0,
+    val p2Pairs: Int = 0,
+    val p1Pips: Int = 0,
+    val p2Pips: Int = 0,
+    val p1Doubles: Int = 0,
+    val p2Doubles: Int = 0
+) {
+    val totalPairs: Int get() = p1Pairs + p2Pairs
+
+    private fun toArray() = intArrayOf(p1Pairs, p2Pairs, p1Pips, p2Pips, p1Doubles, p2Doubles)
+
+    fun putInto(intent: Intent) {
+        intent.putExtra(EXTRA, toArray())
+    }
+
+    /** El skorboarddan da bitirilebildigi icin oyun kapansa bile saklanir */
+    fun save(context: Context, encounterId: Long) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("dice_usage_$encounterId", toArray().joinToString(","))
+            .apply()
+    }
+
+    companion object {
+        private const val PREFS = "rematch_prefs"
+        private const val EXTRA = "dice_usage"
+
+        private fun fromArray(v: IntArray) = RematchDiceUsage(v[0], v[1], v[2], v[3], v[4], v[5])
+
+        fun fromIntent(intent: Intent): RematchDiceUsage? =
+            intent.getIntArrayExtra(EXTRA)?.takeIf { it.size == 6 }?.let { fromArray(it) }
+
+        fun load(context: Context, encounterId: Long): RematchDiceUsage {
+            val values = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString("dice_usage_$encounterId", null)
+                ?.split(",")?.mapNotNull { it.toIntOrNull() }
+            return if (values?.size == 6) fromArray(values.toIntArray()) else RematchDiceUsage()
+        }
+
+        /** Tek oyuncunun toplam zar birimi (cift zar 4 kat sayilir) ve cift zar adedi */
+        fun pipsAndDoubles(dice: List<Pair<Int, Int>>): Pair<Int, Int> =
+            dice.sumOf { (a, b) -> if (a == b) a * 4 else a + b } to dice.count { it.first == it.second }
+    }
+}
 
 /**
  * Zar seti oyun durumu - hangi hamleden devam edileceği bilgisi
