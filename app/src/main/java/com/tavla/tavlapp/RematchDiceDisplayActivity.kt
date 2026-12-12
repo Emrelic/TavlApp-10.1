@@ -408,6 +408,24 @@ fun RematchDiceDisplayScreen(
         }
     }
 
+    // Pes eden taraf belli; "ileriki zarlar" penceresi kapanınca pes sonucu skorboarda gönderilir
+    var resigningLeft by remember { mutableStateOf<Boolean?>(null) }
+
+    fun finishResign(isLeft: Boolean) {
+        resigningLeft = null
+        cubeValue /= 2
+        cubePos = CubePos.CENTER
+        onDoublingResult(makeDoublingIntent(resigned = if (isLeft) leftPlayerId else rightPlayerId))
+    }
+
+    fun startResign(isLeft: Boolean) {
+        if (resigningLeft != null) return
+        timerRunning = false
+        // Eski seti izlerken veya zar hiç atılmadıysa gösterilecek "devam" yok
+        if (isReplayMode || currentDiceSet == null || gamePhase == GamePhase.STARTING_DICE) finishResign(isLeft)
+        else resigningLeft = isLeft
+    }
+
     // Telefonun geri tuşu da SKOR butonu gibi davranır: küp ve zar bilgisi kaybolmaz
     BackHandler {
         if (!blockedByPendingDouble()) {
@@ -823,8 +841,7 @@ fun RematchDiceDisplayScreen(
                                         shape = RoundedCornerShape(8.dp)
                                     ) { Text("KABUL", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                                     Button(
-                                        onClick = { cubeValue /= 2; cubePos = CubePos.CENTER
-                                            onDoublingResult(makeDoublingIntent(resigned = leftPlayerId)) },
+                                        onClick = { startResign(isLeft = true) },
                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828)),
                                         modifier = Modifier.height(44.dp).widthIn(min = 93.dp), contentPadding = PaddingValues(horizontal = 14.dp),
                                         shape = RoundedCornerShape(8.dp)
@@ -917,8 +934,7 @@ fun RematchDiceDisplayScreen(
                                         shape = RoundedCornerShape(8.dp)
                                     ) { Text("\u0130PTAL", fontSize = 10.sp) }
                                     Button(
-                                        onClick = { cubeValue /= 2; cubePos = CubePos.CENTER
-                                            onDoublingResult(makeDoublingIntent(resigned = rightPlayerId)) },
+                                        onClick = { startResign(isLeft = false) },
                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828)),
                                         modifier = Modifier.height(44.dp).widthIn(min = 93.dp), contentPadding = PaddingValues(horizontal = 14.dp),
                                         shape = RoundedCornerShape(8.dp)
@@ -1511,6 +1527,26 @@ fun RematchDiceDisplayScreen(
             containerColor = Color(0xFF1A1A1A),
             shape = RoundedCornerShape(16.dp),
             tonalElevation = 8.dp
+        )
+    }
+
+    // Pes sonrası ileriki zarlar (hiçbir şey kaydetmez)
+    resigningLeft?.let { resignedIsLeft ->
+        // Katlayan taraf kendi sıradaki zarından devam eder; ekranda görünen rakip zarı kullanılmış sayılır
+        val offererIsLeft = !resignedIsLeft
+        fun remaining(isLeft: Boolean): List<Pair<Int, Int>> {
+            val moveIndex = if (isLeft) leftMoveIndex else rightMoveIndex
+            val rolled = isLeft != offererIsLeft && gamePhase == GamePhase.PLAYING &&
+                    diceRevealed && currentPlayerTurn == (if (isLeft) 1 else 2)
+            return ((if (isLeft) leftDice else rightDice) ?: emptyList()).drop(moveIndex + if (rolled) 1 else 0)
+        }
+        FutureDiceOverlay(
+            leftPlayerName = leftPlayerName,
+            rightPlayerName = rightPlayerName,
+            leftDice = remember { remaining(isLeft = true) },
+            rightDice = remember { remaining(isLeft = false) },
+            leftRollsFirst = offererIsLeft,
+            onFinish = { finishResign(resignedIsLeft) }
         )
     }
 

@@ -191,4 +191,80 @@ class ScoreboardFlowTest {
         assertEquals(1, game.cubeValue)
         assertEquals("Katlayan kazanmali", game.doublerPlayerId, game.winnerId)
     }
+
+    /** Acilis + karsi tarafin ilk zari atilir; sira, katlayabilecek olan ilk oyuncudadir */
+    private fun playOpening(): RematchDiceSet {
+        val set = db.getDiceSetForGame(encounter, 0, 0, 1)!!
+        tap("🎲 Zarlar")
+        tap("A\nÇ\nI\nL\nI\nŞ\n\nZ\nA\nR")
+        tap("B\nE\nK\nL\nE")
+        return set
+    }
+
+    private fun tapLast(text: String) {
+        ui.onAllNodes(hasText(text) and hasClickAction()).onLast().performClick()
+        ui.waitForIdle()
+    }
+
+    private fun assertDice(expected: Pair<Int, Int>) {
+        ui.onNodeWithContentDescription("Zar ${expected.first}-${expected.second}").assertExists()
+    }
+
+    @Test
+    fun futureDiceContinueAfterResignOnDiceScreen() {
+        launchRematch()
+        val set = playOpening()
+        val p1First = set.getFirstPlayer() == 1
+        val offerer = if (p1First) set.player1Dice else set.player2Dice
+        val other = if (p1First) set.player2Dice else set.player1Dice
+
+        tap("KATLA", if (p1First) 0 else 1)
+        tap("PES")
+        waitFor("İleriki zarları görmek ister misiniz?")
+        assertEquals("Pencere kapanmadan sonuc yazilmamali", 0, games().size)
+        tap("Evet, Göster")
+
+        val roll = "Z\nA\nR\n\nA\nT"
+        tapLast(roll); assertDice(offerer[0])
+        tapLast("B\nE\nK\nL\nE"); assertDice(offerer[0]) // sira disi basis zar atmaz
+        tapLast(roll); assertDice(other[1]) // other[0] oyunda kullanildi
+        tapLast(roll); assertDice(offerer[1])
+        tapLast("◀ ÖNCEKİ"); assertDice(other[1])
+        Thread.sleep(1500)
+
+        tap("KAPAT")
+        ui.waitUntil(20_000) { games().isNotEmpty() }
+        val game = games().single()
+        assertEquals("RESIGN", game.winType)
+        assertEquals(1, game.finalScore)
+        assertEquals(if (p1First) p1 else p2, game.winnerId)
+        assertEquals("Izlenen zarlar kullanilmis sayilmamali", 1, game.leftPairsUsed + game.rightPairsUsed)
+        assertEquals(1, db.getRematchEncounter(encounter)!!.currentGameIndex)
+    }
+
+    @Test
+    fun futureDiceAskedAfterResignOnScoreboard() {
+        launchRematch()
+        val set = playOpening()
+        val p1First = set.getFirstPlayer() == 1
+        tap("SKOR ▶")
+        waitFor("🎲 Zarlar")
+
+        tap("KATLA", if (p1First) 0 else 1)
+        tap("PES")
+        tap("Evet, Göster")
+        tapLast("Z\nA\nR\n\nA\nT")
+        assertDice((if (p1First) set.player1Dice else set.player2Dice)[0])
+        tap("KAPAT")
+
+        tap("Atla (pip=0)")
+        val game = games().single()
+        assertEquals("RESIGN", game.winType)
+        assertEquals(if (p1First) p1 else p2, game.winnerId)
+
+        // Yeni elde zar ekrani henuz kullanilmadi: soru cikmaz
+        tap("KATLA"); tap("PES")
+        waitFor("Atla (pip=0)")
+        assertFalse(shown("İleriki zarları"))
+    }
 }

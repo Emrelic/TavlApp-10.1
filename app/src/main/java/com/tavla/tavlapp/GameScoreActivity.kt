@@ -1544,6 +1544,30 @@ fun GameScreen(
         Toast.makeText(context, "$player2Name pes etti. $player1Name oyunu kazandı.", Toast.LENGTH_SHORT).show()
     }
 
+    // Rövanşta zar ekranı bu elde kullanıldıysa pes kaydından önce ileriki zarlar sorulur
+    var futureDice by remember { mutableStateOf<RematchDiceSet?>(null) }
+    var resigningPlayer by remember { mutableIntStateOf(0) }
+
+    fun finishResign(player: Int) {
+        futureDice = null
+        if (player == 1) player1Resign() else player2Resign()
+    }
+
+    fun requestResign(player: Int) {
+        val usage = if (isRematchMode) RematchDiceUsage.load(context, encounterId) else RematchDiceUsage()
+        val set = if (usage == RematchDiceUsage()) null else
+            dbHelper.getDiceSetForGame(encounterId, rematchPartyIndex, rematchGameIndex, rematchCurrentRound)
+        if (set == null) {
+            finishResign(player)
+        } else {
+            resigningPlayer = player
+            futureDice = set.copy(
+                player1Dice = set.player1Dice.drop(usage.p1Pairs),
+                player2Dice = set.player2Dice.drop(usage.p2Pairs)
+            )
+        }
+    }
+
     fun resetDoublingCube() {
         // Katlama iptal islemini logla
         dbHelper.addActivityLog(
@@ -2168,7 +2192,7 @@ fun GameScreen(
                                 }
 
                                 Button(
-                                    onClick = { if (isDisplaySwapped) player2Resign() else player1Resign() },
+                                    onClick = { requestResign(if (isDisplaySwapped) 2 else 1) },
                                     shape = RoundedCornerShape(8.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Color(0xFFF44336)
@@ -2393,7 +2417,7 @@ fun GameScreen(
                                 }
 
                                 Button(
-                                    onClick = { if (isDisplaySwapped) player1Resign() else player2Resign() },
+                                    onClick = { requestResign(if (isDisplaySwapped) 1 else 2) },
                                     shape = RoundedCornerShape(8.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Color(0xFFF44336)
@@ -4090,6 +4114,18 @@ fun GameScreen(
                 }
             },
             containerColor = Color(0xFF1E1E1E)
+        )
+    }
+
+    // Pes sonrası ileriki zarlar (hiçbir şey kaydetmez)
+    futureDice?.let { set ->
+        FutureDiceOverlay(
+            leftPlayerName = displayLeftName,
+            rightPlayerName = displayRightName,
+            leftDice = if (isDisplaySwapped) set.player2Dice else set.player1Dice,
+            rightDice = if (isDisplaySwapped) set.player1Dice else set.player2Dice,
+            leftRollsFirst = (resigningPlayer == 1) == isDisplaySwapped,
+            onFinish = { finishResign(resigningPlayer) }
         )
     }
 
