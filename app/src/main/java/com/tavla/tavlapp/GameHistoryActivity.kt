@@ -733,7 +733,7 @@ fun RematchEncounterCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${encounter.player1Name} vs ${encounter.player2Name}",
+                    text = partyName(encounter.player1Name, encounter.player2Name, encounter.createdDate),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     color = GoldLight,
@@ -943,7 +943,7 @@ fun RematchGameHistoryDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Oyun Gecmisi - ${encounter.player1Name} vs ${encounter.player2Name}",
+                            text = partyName(encounter.player1Name, encounter.player2Name, encounter.createdDate),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             color = GoldLight

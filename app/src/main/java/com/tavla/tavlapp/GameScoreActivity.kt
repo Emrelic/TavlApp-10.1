@@ -147,6 +147,11 @@ class GameScoreActivity : ComponentActivity() {
         if (!isRematchMode) {
             matchId = dbHelper.startNewMatch(player1Id, player2Id, gameType, targetRounds)
 
+            // Zar ekranı kullanılacaksa bütün oyunların zarları baştan üretilip saklanır
+            if (useDiceRoller || useTimer) {
+                dbHelper.generateMatchDiceSets(matchId, targetRounds)
+            }
+
             // Zar istatistikleri tutuluyorsa, initialize et
             if (keepStatistics) {
                 dbHelper.initializeDiceStats(matchId, player1Id)
@@ -523,6 +528,7 @@ fun GameScreen(
     // Oyun kimlik bilgileri
     var gameDisplayId by remember { mutableStateOf("") }
     var gameStartDate by remember { mutableStateOf("") }
+    var gamePartyName by remember { mutableStateOf("") }
 
     // Parti/Tur/Karşılaşma geçiş dialogları
     var showPartyEndDialog by remember { mutableStateOf(false) }
@@ -566,6 +572,7 @@ fun GameScreen(
                 matchTargetScore = targetRounds
                 gameDisplayId = "R-${encounter.id}"
                 gameStartDate = formatDisplayDate(encounter.createdDate)
+                gamePartyName = partyName(player1Name, player2Name, encounter.createdDate)
 
                 // Mevcut parti skorlarını yükle
                 val (p1Score, p2Score) = dbHelper.getPartyScore(
@@ -590,6 +597,7 @@ fun GameScreen(
             if (match != null) {
                 gameDisplayId = "M-$matchId"
                 gameStartDate = formatDisplayDate(match.date)
+                gamePartyName = partyName(player1Name, player2Name, match.date)
             }
         }
     }
@@ -667,21 +675,6 @@ fun GameScreen(
         } else {
             "P$currentPartNumber-O${currentRound + 1}-S$currentDiceSetNumber"
         }
-    }
-    
-    fun incrementDiceSet() {
-        currentDiceSetNumber++
-        val setId = getCurrentDiceSetId()
-        diceSetHistory.add(setId)
-        
-        // Activity log'a kaydet
-        dbHelper.addActivityLog(
-            actionType = ActionTypes.DICE_ROLL,
-            description = "Yeni zar seti: $setId",
-            player1Name = player1Name,
-            player2Name = player2Name,
-            matchId = if (isRematchMode) -1 else matchId
-        )
     }
     
     // ✅ OYUN BAŞLADIĞINDA MEVCUT SETİ EKLE
@@ -1297,6 +1290,7 @@ fun GameScreen(
 
             gameStateHistory = gameStateHistory.dropLast(1).toMutableList()
             restoreGameState(lastSnapshot)
+            if (lastSnapshot.isRound && !isRematchMode) dbHelper.resetMatchDiceProgress(matchId, currentRound + 1)
 
             val undoneText = if (lastSnapshot.isRound) "Son el geri alındı" else "Son katlama geri alındı"
             dbHelper.addActivityLog(
@@ -1544,7 +1538,7 @@ fun GameScreen(
         Toast.makeText(context, "$player2Name pes etti. $player1Name oyunu kazandı.", Toast.LENGTH_SHORT).show()
     }
 
-    // Rövanşta zar ekranı bu elde kullanıldıysa pes kaydından önce ileriki zarlar sorulur
+    // Zar ekranı bu elde kullanıldıysa pes kaydından önce ileriki zarlar sorulur
     var futureDice by remember { mutableStateOf<RematchDiceSet?>(null) }
     var resigningPlayer by remember { mutableIntStateOf(0) }
 
@@ -1554,18 +1548,20 @@ fun GameScreen(
     }
 
     fun requestResign(player: Int) {
-        val usage = if (isRematchMode) RematchDiceUsage.load(context, encounterId) else RematchDiceUsage()
-        val set = if (usage == RematchDiceUsage()) null else
-            dbHelper.getDiceSetForGame(encounterId, rematchPartyIndex, rematchGameIndex, rematchCurrentRound)
-        if (set == null) {
-            finishResign(player)
+        resigningPlayer = player
+        futureDice = if (isRematchMode) {
+            val usage = RematchDiceUsage.load(context, encounterId)
+            if (usage == RematchDiceUsage()) null else
+                dbHelper.getDiceSetForGame(encounterId, rematchPartyIndex, rematchGameIndex, rematchCurrentRound)?.let {
+                    it.copy(player1Dice = it.player1Dice.drop(usage.p1Pairs), player2Dice = it.player2Dice.drop(usage.p2Pairs))
+                }
         } else {
-            resigningPlayer = player
-            futureDice = set.copy(
-                player1Dice = set.player1Dice.drop(usage.p1Pairs),
-                player2Dice = set.player2Dice.drop(usage.p2Pairs)
-            )
+            val offerer = 3 - player
+            dbHelper.getMatchDiceGame(matchId, currentRound)?.takeIf { it.turn != 0 }?.let {
+                it.set.copy(player1Dice = it.upcomingDice(1, offerer), player2Dice = it.upcomingDice(2, offerer))
+            }
         }
+        if (futureDice == null) finishResign(player)
     }
 
     fun resetDoublingCube() {
@@ -2083,18 +2079,22 @@ fun GameScreen(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 11.sp
                             )
+                            Text(
+                                text = gamePartyName,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .padding(horizontal = 8.dp)
+                            )
                             if (isRematchMode) {
                                 Text(
                                     text = "Tur ${rematchCurrentRound}/2",
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 11.sp
-                                )
-                            } else {
-                                Text(
-                                    text = gameStartDate,
-                                    color = Color.LightGray,
-                                    fontSize = 10.sp
                                 )
                             }
                         }
@@ -3534,7 +3534,6 @@ fun GameScreen(
                         Button(
                             onClick = {
                                 if (blockedByPendingDouble()) return@Button
-                                incrementDiceSet() // ✅ Zar setini artır
                                 // ✅ Activity Launcher ile aç
                                 val intent = Intent(context, DiceActivity::class.java).apply {
                                     putExtra("game_type", gameType)
@@ -3544,6 +3543,7 @@ fun GameScreen(
                                     putExtra("player1_name", player1Name)
                                     putExtra("player2_name", player2Name)
                                     putExtra("match_length", targetRounds)
+                                    putExtra("game_index", currentRound)
                                     putExtra("match_id", matchId)
                                     putExtra("player1_id", player1Id)
                                     putExtra("player2_id", player2Id)
@@ -3580,7 +3580,7 @@ fun GameScreen(
                     }
                     
                     // ✅ ZAR SETLERİNİ GÖRÜNTÜLE BUTONU
-                    if (diceSetHistory.isNotEmpty()) {
+                    if (diceSetHistory.isNotEmpty() || useDiceRoller || useTimer) {
                         Button(
                             onClick = {
                                 if (!blockedByPendingDouble()) showDiceSetHistoryDialog = true
@@ -3767,6 +3767,7 @@ fun GameScreen(
                     putExtra("player1_name", player1Name)
                     putExtra("player2_name", player2Name)
                     putExtra("match_length", targetRounds)
+                    putExtra("game_index", currentRound)
                     putExtra("match_id", matchId)
                     putExtra("player1_id", player1Id)
                     putExtra("player2_id", player2Id)
@@ -3799,8 +3800,20 @@ fun GameScreen(
     // ✅ ZAR SETİ GEÇMİŞİ DİALOGU - Yeniden Tasarım
     if (showDiceSetHistoryDialog) {
         // Rövanş modunda: DB'den tüm zar setlerini al (mevcut parti için)
-        val maxSets = if (isRematchMode) DiceGenerator.maxSetsForTargetScore(matchTargetScore) else diceSetHistory.size
         val currentSetIndex = if (isRematchMode) rematchGameIndex else 0
+        val normalModeSets = remember {
+            val usage = if (isRematchMode) emptyList() else dbHelper.getMatchDiceUsage(matchId)
+            if (usage.isEmpty()) diceSetHistory.toList() else usage.map {
+                val state = when {
+                    it.p1Used + it.p2Used > 0 -> "$player1Name ${it.p1Used} • $player2Name ${it.p2Used} zar"
+                    it.gameIndex == currentRound -> "sıradaki oyun"
+                    it.gameIndex < currentRound -> "zar ekranı kullanılmadı"
+                    else -> "kullanılmadı"
+                }
+                "${DiceGenerator.generateSetId(0, it.gameIndex, 0)}   $state"
+            }
+        }
+        val maxSets = if (isRematchMode) DiceGenerator.maxSetsForTargetScore(matchTargetScore) else normalModeSets.size
 
         AlertDialog(
             onDismissRequest = { showDiceSetHistoryDialog = false },
@@ -4021,73 +4034,8 @@ fun GameScreen(
                             }
                         }
                     } else {
-                        // Normal mod: hamle tracking butonları ile
-                        item {
-                            // Hamle tracking bilgileri - placeholder
-                            Card(
-                                colors = CardDefaults.cardColors(
-                                    containerColor = Color(0xFF1976D2).copy(alpha = 0.8f)
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp)
-                                ) {
-                                    Text(
-                                        text = "Hamle Tracking Sistemi",
-                                        color = Color.White,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = "Zar atma ekranından çıktığınızda hamle pozisyonu kaydedilir",
-                                        color = Color.White.copy(alpha = 0.8f),
-                                        fontSize = 11.sp
-                                    )
-                                    
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Button(
-                                            onClick = { /* Placeholder - gerçek tracking entegre edilecek */ },
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = Color(0xFF4CAF50)
-                                            ),
-                                            modifier = Modifier.weight(1f),
-                                            enabled = false
-                                        ) {
-                                            Text(
-                                                text = "Son hamleye ilerle",
-                                                color = Color.White,
-                                                fontSize = 11.sp
-                                            )
-                                        }
-                                        
-                                        Button(
-                                            onClick = { /* Placeholder - gerçek tracking entegre edilecek */ },
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = Color(0xFFFF5722)
-                                            ),
-                                            modifier = Modifier.weight(1f),
-                                            enabled = false
-                                        ) {
-                                            Text(
-                                                text = "Baştan başla",
-                                                color = Color.White,
-                                                fontSize = 11.sp
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        
-                        items(diceSetHistory) { setId ->
+                        // Normal mod: maç başında üretilen setler ve kullanım sayıları
+                        items(normalModeSets) { setId ->
                             Card(
                                 colors = CardDefaults.cardColors(
                                     containerColor = Color(0xFF424242).copy(alpha = 0.8f)

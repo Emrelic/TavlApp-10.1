@@ -50,16 +50,18 @@ class ScoreboardFlowTest {
             putExtra("rounds", target)
             extras()
         })
-        waitFor("KATLA")
+        // Zar atici aciksa zar ekrani kendiliginden acilir
+        ui.waitUntil(20_000) { shown("Geri Al") || shown("KATLA") || shown("ZARLAR") }
     }
 
-    private fun launchRematch() {
+    private fun launchRematch(extras: Intent.() -> Unit = {}) {
         encounter = db.createRematchEncounter(p1, p2, 2, 5)
         assertTrue(db.generateAndSaveDiceSets(encounter, 2, 5))
         launch(5) {
             putExtra("is_rematch_mode", true)
             putExtra("encounter_id", encounter)
             putExtra("total_parties", 2)
+            extras()
         }
     }
 
@@ -266,5 +268,169 @@ class ScoreboardFlowTest {
         tap("KATLA"); tap("PES")
         waitFor("Atla (pip=0)")
         assertFalse(shown("İleriki zarları"))
+    }
+
+    // === TEKLI MAC: SAKLI ZAR SETLERI ===
+
+    private fun dice(gameIndex: Int = 0) = db.getMatchDiceGame(match().id, gameIndex)!!
+    private fun waitDice(condition: (MatchDiceGame) -> Boolean) = ui.waitUntil(20_000) { condition(dice()) }
+
+    /** Acilisi yapar ve ilk hamleyi (acilis zarlariyla) oynatir; ilk oyuncuyu dondurur */
+    private fun singleOpening(): Int {
+        tap("ZARLAR")
+        tap("İLK HAMLE")
+        waitDice { it.turn != 0 }
+        assertEquals(dice().set.getFirstPlayer(), dice().turn)
+        return dice().turn
+    }
+
+    @Test
+    fun singleMatchUsesStoredDiceInOrder() {
+        launch(3) { putExtra("use_dice_roller", true) }
+        assertEquals("Hedef 3 icin 2x3-1 oyun", 5, db.getMatchDiceUsage(match().id).size)
+        val set = dice().set
+        assertEquals(200, set.player1Dice.size)
+
+        val first = singleOpening()
+        val second = 3 - first
+        tap("HAMLEYİ TAMAMLA")
+        waitDice { it.turn == second && !it.rolled }
+
+        tap("BEKLİYOR") // sirasi olmayan basarsa zar atilmaz
+        Thread.sleep(500)
+        assertEquals(0, dice().p1Used + dice().p2Used)
+
+        val roll = ui.onNode(hasText("ZAR AT") and hasClickAction())
+        roll.performClick(); roll.performClick() // cift basis tek zar harcar
+        waitDice { it.turn == first && !it.rolled }
+        assertEquals(1, if (second == 1) dice().p1Used else dice().p2Used)
+        assertEquals(0, if (first == 1) dice().p1Used else dice().p2Used)
+        assertEquals("Set degismemeli", set, dice().set)
+
+        // Siradaki oyuncu katlar, rakip pes eder: kalan zarlar sakli setten gelir
+        tap("KATLA", first - 1); tap("PES"); tap("Evet, Göster")
+        val offerer = if (first == 1) set.player1Dice else set.player2Dice
+        val other = if (first == 1) set.player2Dice else set.player1Dice
+        val rollLabel = "Z\nA\nR\n\nA\nT"
+        tapLast(rollLabel); assertDice(offerer[0])
+        tapLast(rollLabel); assertDice(other[1])
+        tapLast("KAPAT")
+        ui.waitUntil(20_000) { rounds().isNotEmpty() }
+        assertEquals(if (first == 1) p1 else p2, rounds().single().winnerId)
+        assertEquals("Izlenen zarlar sayilmamali", 1, dice().p1Used + dice().p2Used)
+        assertEquals("Sonraki oyun baslamamis olmali", 0, dice(1).turn)
+    }
+
+    @Test
+    fun singleMatchResumesAndUndoRestoresDice() {
+        launch(5) { putExtra("use_dice_roller", true) }
+        singleOpening()
+        tap("KAPAT")
+        tap("Zar At")
+        waitFor("HAMLEYİ TAMAMLA") // acilis tekrar edilmez
+        assertFalse(shown("ZARLAR"))
+        tap("HAMLEYİ TAMAMLA"); tap("ZAR AT")
+        waitDice { it.p1Used + it.p2Used == 1 && !it.rolled }
+        tap("KAPAT")
+        waitFor("Geri Al")
+        tap("📋 Zar Setleri")
+        waitFor("Ali ${dice().p1Used} • ")
+        assertTrue(shown("Ali ${dice().p1Used} • Veli ${dice().p2Used} zar"))
+        assertTrue("Sonraki oyunlar listede olmali", shown("kullanılmadı"))
+        Thread.sleep(1500)
+        tapLast("Kapat")
+
+        tapSingle()
+        db.updateMatchDiceProgress(match().id, 1, 4, 3, 1, false)
+        tap("Geri Al")
+        assertEquals("Donulen oyun kaldigi yerden surmeli", 1, dice().p1Used + dice().p2Used)
+        assertEquals("Sonraki oyunun zarlari basa donmeli", 0, dice(1).p1Used + dice(1).turn)
+    }
+
+    @Test
+    fun singleMatchClockRunsInBothButtonModes() {
+        for (singleButton in listOf(true, false)) {
+            launch { putExtra("use_timer", true); putExtra("use_single_button_for_timer_and_dice", singleButton) }
+            val first = singleOpening()
+            tap(if (singleButton) "ZAR+SÜRE" else "BİTİŞ BEKLENİYOR")
+            waitDice { it.turn == 3 - first }
+            ui.waitUntil(15_000) { shown("9s") || shown("8s") }
+            scenario?.close()
+            db.deleteMatches(db.getMatchesBetweenPlayers(p1, p2).map { it.id })
+        }
+    }
+
+    // === ROVANS: SAAT VE TARAF DEGISTIRME ===
+
+    @Test
+    fun rematchTimeExpiryGivesOnePointToOpponentWhenSwapped() {
+        launchRematch {
+            putExtra("use_timer", true)
+            putExtra("reserve_time", 4)
+            putExtra("delay_time", 4)
+        }
+        val firstIsP1 = db.getDiceSetForGame(encounter, 0, 0, 1)!!.getFirstPlayer() == 1
+        // Kup x2 iken sure bitse de 1 puan yazilir
+        tap("KATLA"); tap("KABUL")
+        tap("🎲 Zarlar")
+        tap("A\nÇ\nI\nL\nI\nŞ\n\nZ\nA\nR")
+        tap("⇄")
+        ui.waitUntil(40_000) { shown("SURE BITTI!") }
+        tap("TAMAM")
+        ui.waitUntil(20_000) { games().isNotEmpty() }
+        val game = games().single()
+        assertEquals(1, game.finalScore)
+        assertEquals("Suresi dolan ilk oyuncu kaybeder", if (firstIsP1) p2 else p1, game.winnerId)
+    }
+
+    @Test
+    fun rematchFutureDiceAfterSwap() {
+        launchRematch()
+        val set = playOpening()
+        tap("⇄")
+        val p1First = set.getFirstPlayer() == 1
+        tap("KATLA", if (p1First) 1 else 0) // oyuncular taraf degistirdi
+        tap("PES"); tap("Evet, Göster")
+        val roll = "Z\nA\nR\n\nA\nT"
+        tapLast(roll); assertDice((if (p1First) set.player1Dice else set.player2Dice)[0])
+        tapLast(roll); assertDice((if (p1First) set.player2Dice else set.player1Dice)[1])
+        tap("KAPAT")
+        ui.waitUntil(20_000) { games().isNotEmpty() }
+        assertEquals(if (p1First) p1 else p2, games().single().winnerId)
+    }
+
+    @Test
+    fun traditionalMatchUsesStoredDice() {
+        launch(5) { putExtra("use_dice_roller", true); putExtra("game_type", "Geleneksel") }
+        tap("ZARLAR")
+        waitDice { it.turn != 0 }
+        val first = dice().turn
+        tap("ZAR AT")
+        waitDice { it.turn == 3 - first && !it.rolled }
+        assertEquals(1, if (first == 1) dice().p1Used else dice().p2Used)
+    }
+
+    @Test
+    fun historyShowsPartyNameAndDiceUsage() {
+        val m = db.startNewMatch(p1, p2, "Modern", 3)
+        db.generateMatchDiceSets(m, 3)
+        db.addRound(m, 1, p1, "SINGLE", false, 1)
+        db.updateMatchDiceProgress(m, 0, 12, 11, 1, false)
+        encounter = db.createRematchEncounter(p1, p2, 2, 5)
+
+        ActivityScenario.launch<GameHistoryActivity>(Intent(context, GameHistoryActivity::class.java)).use {
+            waitFor("partisi")
+            Thread.sleep(2000)
+        }
+        ActivityScenario.launch<MatchDetailActivity>(
+            Intent(context, MatchDetailActivity::class.java).putExtra("match_id", m)
+        ).use {
+            waitFor("partisi")
+            ui.onNode(hasScrollAction()).performScrollToNode(hasText("Kullanılan zar seti", substring = true))
+            assertTrue(shown(" 12 • "))
+            Thread.sleep(1000)
+        }
+        db.deleteMatch(m)
+        assertEquals("Mac silinince zar setleri de silinmeli", 0, db.getMatchDiceUsage(m).size)
     }
 }

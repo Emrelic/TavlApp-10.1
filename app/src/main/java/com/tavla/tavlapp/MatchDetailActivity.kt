@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -57,6 +58,11 @@ fun MatchDetailScreen(matchId: Long, dbHelper: DatabaseHelper, onBack: () -> Uni
 
     val player1 = players[match?.player1Id]
     val player2 = players[match?.player2Id]
+
+    // Saklı zar seti kullanılan oyunlarda kim kaç zar attı
+    val diceUsage = remember(match?.id) {
+        match?.let { dbHelper.getMatchDiceUsage(it.id).filter { u -> u.p1Used + u.p2Used > 0 } } ?: emptyList()
+    }
 
     // Detaylı istatistikler
     val player1Stats = if (match != null) dbHelper.calculatePlayerMatchStats(rounds, match.player1Id) else PlayerRoundStats()
@@ -122,6 +128,12 @@ fun MatchDetailScreen(matchId: Long, dbHelper: DatabaseHelper, onBack: () -> Uni
                 // Her el için detay
                 items(rounds) { round ->
                     RoundItem(round, players)
+                    diceUsage.find { it.gameIndex == round.roundNumber - 1 }?.let { usage ->
+                        Text(
+                            text = "Kullanılan zar seti: ${player1?.name ?: "1. oyuncu"} ${usage.p1Used} • ${player2?.name ?: "2. oyuncu"} ${usage.p2Used}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                     Divider(modifier = Modifier.padding(vertical = 4.dp))
                 }
             }
@@ -144,8 +156,8 @@ fun MatchHeader(match: Match, player1Name: String, player2Name: String) {
 
         // Maç başlığı
         Text(
-            text = "Maç #${match.id}",
-            style = MaterialTheme.typography.headlineMedium,
+            text = "${partyName(player1Name, player2Name, match.date)} (#${match.id})",
+            style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(bottom = 4.dp)
         )

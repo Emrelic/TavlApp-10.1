@@ -62,8 +62,9 @@ object UIComponents {
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Mac #${match.id}",
+                        text = "${partyName(player1Name, player2Name, match.date)} (#${match.id})",
                         fontSize = 14.sp,
+                        modifier = Modifier.weight(1f),
                         fontWeight = FontWeight.Bold,
                         color = AppColors.GoldLight
                     )
@@ -193,8 +194,9 @@ object UIComponents {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Mac #${match.id}",
+                            text = "${partyName(player1Name, player2Name, match.date)} (#${match.id})",
                             fontSize = 14.sp,
+                            modifier = Modifier.weight(1f),
                             fontWeight = FontWeight.Bold,
                             color = AppColors.GoldLight
                         )

@@ -11,7 +11,7 @@ import java.util.Locale
 class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
 
     companion object {
-        private const val DATABASE_VERSION = 12
+        private const val DATABASE_VERSION = 13
         private const val DATABASE_NAME = "TavlaScoreboard.db"
 
         // Tablo adları
@@ -392,6 +392,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
 
         // Online Matches Tablosu
         createOnlineMatchesTable(db)
+        createMatchDiceTable(db)
     }
 
     private fun createRematchTables(db: SQLiteDatabase) {
@@ -624,6 +625,106 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
                 } catch (e: Exception) { } // v8 oncesinden gelirken tablo zaten yeni kolonlarla olusur
             }
         }
+
+        // Versiyon 12'den 13'e gecis: tekli mac zar setleri (yeni tablo, veri silinmez)
+        if (oldVersion < 13) {
+            createMatchDiceTable(db)
+        }
+    }
+
+    private fun createMatchDiceTable(db: SQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS match_dice_sets (
+                match_id INTEGER NOT NULL,
+                game_index INTEGER NOT NULL,
+                starting_p1 INTEGER NOT NULL,
+                starting_p2 INTEGER NOT NULL,
+                p1_json TEXT NOT NULL,
+                p2_json TEXT NOT NULL,
+                p1_used INTEGER NOT NULL DEFAULT 0,
+                p2_used INTEGER NOT NULL DEFAULT 0,
+                turn INTEGER NOT NULL DEFAULT 0,
+                rolled INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (match_id, game_index)
+            )
+        """.trimIndent())
+    }
+
+    /** Tekli mac icin 2X-1 oyunluk zar setini uretip saklar */
+    fun generateMatchDiceSets(matchId: Long, targetScore: Int) {
+        val db = this.writableDatabase
+        db.beginTransaction()
+        try {
+            for (gameIndex in 0 until DiceGenerator.maxSetsForTargetScore(targetScore)) {
+                val set = DiceGenerator.generateDiceSet()
+                db.insertOrThrow("match_dice_sets", null, ContentValues().apply {
+                    put("match_id", matchId)
+                    put("game_index", gameIndex)
+                    put("starting_p1", set.startingDicePlayer1)
+                    put("starting_p2", set.startingDicePlayer2)
+                    put("p1_json", DiceGenerator.diceSequenceToJson(set.player1Dice))
+                    put("p2_json", DiceGenerator.diceSequenceToJson(set.player2Dice))
+                })
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+            db.close()
+        }
+    }
+
+    fun getMatchDiceGame(matchId: Long, gameIndex: Int): MatchDiceGame? {
+        val db = this.readableDatabase
+        val game = db.rawQuery(
+            "SELECT starting_p1, starting_p2, p1_json, p2_json, p1_used, p2_used, turn, rolled FROM match_dice_sets WHERE match_id = ? AND game_index = ?",
+            arrayOf(matchId.toString(), gameIndex.toString())
+        ).use { c ->
+            if (!c.moveToFirst()) null else MatchDiceGame(
+                gameIndex = gameIndex,
+                set = RematchDiceSet(
+                    id = -1L, partyId = -1L, setIndex = gameIndex,
+                    startingDicePlayer1 = c.getInt(0), startingDicePlayer2 = c.getInt(1),
+                    player1Dice = DiceGenerator.jsonToDiceSequence(c.getString(2)),
+                    player2Dice = DiceGenerator.jsonToDiceSequence(c.getString(3))
+                ),
+                p1Used = c.getInt(4), p2Used = c.getInt(5), turn = c.getInt(6), rolled = c.getInt(7) == 1
+            )
+        }
+        db.close()
+        return game
+    }
+
+    fun updateMatchDiceProgress(matchId: Long, gameIndex: Int, p1Used: Int, p2Used: Int, turn: Int, rolled: Boolean) {
+        val db = this.writableDatabase
+        db.update("match_dice_sets", ContentValues().apply {
+            put("p1_used", p1Used)
+            put("p2_used", p2Used)
+            put("turn", turn)
+            put("rolled", if (rolled) 1 else 0)
+        }, "match_id = ? AND game_index = ?", arrayOf(matchId.toString(), gameIndex.toString()))
+        db.close()
+    }
+
+    /** El geri alininca sonraki oyunlarin zarlari bastan baslar; geri donulen oyun kaldigi yerden surer */
+    fun resetMatchDiceProgress(matchId: Long, fromGameIndex: Int) {
+        val db = this.writableDatabase
+        db.execSQL(
+            "UPDATE match_dice_sets SET p1_used = 0, p2_used = 0, turn = 0, rolled = 0 WHERE match_id = ? AND game_index >= ?",
+            arrayOf<Any>(matchId, fromGameIndex)
+        )
+        db.close()
+    }
+
+    /** Macin butun oyunlari icin kullanilan zar sayilari; sakli seti olmayan macta bos */
+    fun getMatchDiceUsage(matchId: Long): List<MatchDiceUsage> {
+        val db = this.readableDatabase
+        val usage = mutableListOf<MatchDiceUsage>()
+        db.rawQuery(
+            "SELECT game_index, p1_used, p2_used FROM match_dice_sets WHERE match_id = ? ORDER BY game_index",
+            arrayOf(matchId.toString())
+        ).use { c -> while (c.moveToNext()) usage += MatchDiceUsage(c.getInt(0), c.getInt(1), c.getInt(2)) }
+        db.close()
+        return usage
     }
 
     private fun createOnlineMatchesTable(db: SQLiteDatabase) {
@@ -1708,6 +1809,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
     fun deleteMatch(matchId: Long): Int {
         val db = this.writableDatabase
         db.delete(TABLE_ROUNDS, "$COLUMN_ROUND_MATCH_ID = ?", arrayOf(matchId.toString()))
+        db.delete("match_dice_sets", "match_id = ?", arrayOf(matchId.toString()))
         val result = db.delete(TABLE_MATCHES, "$COLUMN_MATCH_ID = ?", arrayOf(matchId.toString()))
         db.close()
         return result
@@ -1719,6 +1821,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
         var totalDeleted = 0
         matchIds.forEach { matchId ->
             db.delete(TABLE_ROUNDS, "$COLUMN_ROUND_MATCH_ID = ?", arrayOf(matchId.toString()))
+            db.delete("match_dice_sets", "match_id = ?", arrayOf(matchId.toString()))
             val deleted = db.delete(TABLE_MATCHES, "$COLUMN_MATCH_ID = ?", arrayOf(matchId.toString()))
             totalDeleted += deleted
         }
@@ -1729,6 +1832,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
     fun deleteAllMatches(): Int {
         val db = this.writableDatabase
         db.delete(TABLE_ROUNDS, null, null)
+        db.delete("match_dice_sets", null, null)
         val deleted = db.delete(TABLE_MATCHES, null, null)
         db.close()
         return deleted
@@ -1737,6 +1841,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
     fun resetAllData(): Int {
         val db = this.writableDatabase
         db.delete(TABLE_ROUNDS, null, null)
+        db.delete("match_dice_sets", null, null)
         db.delete(TABLE_DICE_STATS, null, null)
         val deletedMatches = db.delete(TABLE_MATCHES, null, null)
         val resetPlayerStatsSQL = """

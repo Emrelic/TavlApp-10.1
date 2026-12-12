@@ -209,6 +209,7 @@ fun SimpleIntegratedScreen(
     matchId: Long = -1,
     player1Id: Long = -1,
     player2Id: Long = -1,
+    gameIndex: Int = 0,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -334,6 +335,74 @@ fun SimpleIntegratedScreen(
                 }
             }
         }
+    }
+
+    // === SAKLI ZAR SETİ ===
+    // Maç başında üretilen set; yoksa (veya 200 zar biterse) zarlar o anda üretilir
+    val savedDice = remember(matchId, gameIndex) { dbHelper?.getMatchDiceGame(matchId, gameIndex) }
+    var player1Used by remember { mutableIntStateOf(savedDice?.p1Used ?: 0) }
+    var player2Used by remember { mutableIntStateOf(savedDice?.p2Used ?: 0) }
+    var rollLocked by remember { mutableStateOf(false) } // Zar atılırken ikinci basış zar harcamasın
+    val openingDice = remember(savedDice) {
+        savedDice?.set?.let { it.startingDicePlayer1 to it.startingDicePlayer2 } ?: DiceGenerator.generateStartingDice()
+    }
+
+    fun takeNextDice(): Pair<Int, Int> {
+        val isPlayer1 = currentPlayer == 1
+        val index = if (isPlayer1) player1Used++ else player2Used++
+        val dice = if (isPlayer1) savedDice?.set?.player1Dice else savedDice?.set?.player2Dice
+        return dice?.getOrNull(index) ?: DiceGenerator.rollDice()
+    }
+
+    fun showDice(first: Int, second: Int) {
+        dice1 = first
+        dice2 = second
+        isDouble = first == second
+        dice1State = CheckboxState.CHECKED
+        dice2State = CheckboxState.CHECKED
+        dice3State = CheckboxState.CHECKED
+        dice4State = CheckboxState.CHECKED
+        dice1Original = first
+        dice1Played = first
+        dice2Original = second
+        dice2Played = second
+        val extra = if (isDouble) first else 0
+        dice3Original = extra
+        dice4Original = extra
+        dice3Played = extra
+        dice4Played = extra
+    }
+
+    // Skorboarda gidip gelince oyun kaldığı yerden devam eder
+    LaunchedEffect(savedDice) {
+        if (savedDice == null || savedDice.turn == 0) return@LaunchedEffect
+        player1OpeningDice = openingDice.first
+        player2OpeningDice = openingDice.second
+        currentPlayer = savedDice.turn
+        val openRoll = savedDice.openRoll
+        if (openRoll != null) {
+            showDice(openRoll.first, openRoll.second)
+            if (currentPlayer == 1) player1DiceState = "WAIT_MOVE" else player2DiceState = "WAIT_MOVE"
+        }
+        gamePhase = "playing"
+        timerRunning = true
+    }
+
+    LaunchedEffect(gamePhase, currentPlayer, player1Used, player2Used, player1DiceState, player2DiceState, rollLocked) {
+        if (savedDice == null || gamePhase != "playing") return@LaunchedEffect
+        val state = if (currentPlayer == 1) player1DiceState else player2DiceState
+        dbHelper?.updateMatchDiceProgress(
+            matchId, gameIndex, player1Used, player2Used, currentPlayer,
+            rolled = rollLocked || state == "WAIT_MOVE"
+        )
+    }
+
+    // Zar sırayla atılır: sırası olmayan basarsa rakibin zarı atılmaz
+    fun isWrongTurn(player: Int): Boolean {
+        if (gamePhase != "playing" || currentPlayer == player) return false
+        val name = if (currentPlayer == 1) player1Name else player2Name
+        Toast.makeText(context, "Sıra $name oyuncusunda", Toast.LENGTH_SHORT).show()
+        return true
     }
 
     // === AÇILIŞI SIFIRLA ===
@@ -533,14 +602,12 @@ fun SimpleIntegratedScreen(
     
     // === ELEME SİSTEMİ İLE ZAR ATMA ===
     suspend fun rollDiceWithElimination(
+        finalValue: Int,
         updateDiceValue: (Int) -> Unit,
         onEliminationComplete: (String) -> Unit
     ): Int {
         return withContext(Dispatchers.Main) {
             try {
-                // Final sonucu önceden belirle
-                val finalValue = (1..6).random()
-
                 // 5 random sayı göster (her biri 100ms)
                 repeat(5) {
                     val randomValue = (1..6).random()
@@ -556,8 +623,7 @@ fun SimpleIntegratedScreen(
 
                 finalValue
             } catch (e: Exception) {
-                // Hata durumunda random değer döndür
-                (1..6).random()
+                finalValue
             }
         }
     }
@@ -580,10 +646,10 @@ fun SimpleIntegratedScreen(
             
             // Her iki zarı da sırayla at (basit versiyon)
             delay(1000)
-            player1OpeningDice = (1..6).random()
+            player1OpeningDice = openingDice.first
             
             delay(200)
-            player2OpeningDice = (1..6).random()
+            player2OpeningDice = openingDice.second
             
             delay(300)
             isRollingOpening1 = false
@@ -616,6 +682,7 @@ fun SimpleIntegratedScreen(
 
                 // Eleme sistemi ile zar atma (her elenen sayı görünecek)
                 val diceValue = rollDiceWithElimination(
+                    finalValue = if (player == 1) openingDice.first else openingDice.second,
                     updateDiceValue = { value ->
                         if (player == 1) {
                             player1OpeningDice = value
@@ -646,6 +713,10 @@ fun SimpleIntegratedScreen(
     
     // === İKİ ZAR ATMA FONKSİYONU - ELEME SİSTEMİ ===
     fun rollGameDice() {
+        if (rollLocked) return
+        rollLocked = true
+        val nextDice = takeNextDice()
+
         // Eleme sistemi ile zar atma başlat
         CoroutineScope(Dispatchers.Main).launch {
             isRollingGame = true
@@ -659,43 +730,21 @@ fun SimpleIntegratedScreen(
 
             // İlk zarı eleme sistemi ile at
             val finalDice1 = rollDiceWithElimination(
+                finalValue = nextDice.first,
                 updateDiceValue = { value -> dice1 = value },
                 onEliminationComplete = { }
             )
 
             // İkinci zarı eleme sistemi ile at
             val finalDice2 = rollDiceWithElimination(
+                finalValue = nextDice.second,
                 updateDiceValue = { value -> dice2 = value },
                 onEliminationComplete = { }
             )
 
             // Zarları ayarla ve elenen sayıları göster
-            dice1 = finalDice1
-            dice2 = finalDice2
+            showDice(finalDice1, finalDice2)
             eliminatedNumbers = "Atılan: ${finalDice1}, ${finalDice2}"
-            isDouble = (dice1 == dice2)
-
-            dice1State = CheckboxState.CHECKED
-            dice2State = CheckboxState.CHECKED
-            dice3State = CheckboxState.CHECKED
-            dice4State = CheckboxState.CHECKED
-
-            dice1Original = dice1
-            dice1Played = dice1
-            dice2Original = dice2
-            dice2Played = dice2
-
-            if (isDouble) {
-                dice3Original = dice1
-                dice4Original = dice1
-                dice3Played = dice1
-                dice4Played = dice1
-            } else {
-                dice3Original = 0
-                dice4Original = 0
-                dice3Played = 0
-                dice4Played = 0
-            }
 
             isRollingGame = false
 
@@ -741,6 +790,7 @@ fun SimpleIntegratedScreen(
                     player2DiceState = "WAIT_MOVE"
                 }
             }
+            rollLocked = false
         }
     }
     
@@ -849,6 +899,7 @@ fun SimpleIntegratedScreen(
             // Kısa bir gecikme sonrası karşı tarafın zarını at ve timer başlat
             delay(300)
             rollGameDice()
+            timerRunning = true
         }
     }
     
@@ -1137,6 +1188,7 @@ fun SimpleIntegratedScreen(
                     (gamePhase == "waiting_first_roll_player1" && currentPlayer == 1) ||
                     (gamePhase == "playing" && (useDiceRoller || (!useTimer && !useSingleButtonForTimerAndDice) || currentPlayer == 1))
                 ) {
+                    if (isWrongTurn(1)) return@clickable
                     when (gamePhase) {
                         "waiting_opening_dice" -> rollOpeningDice()
                         "waiting_first_roll_player1" -> rollFirstMove(1)
@@ -1252,6 +1304,7 @@ fun SimpleIntegratedScreen(
                     (gamePhase == "waiting_first_roll_player1" && currentPlayer == 1) ||
                     (gamePhase == "playing" && (useDiceRoller && !useTimer || (!useTimer && !useSingleButtonForTimerAndDice && currentPlayer == 1)))
                 ) {
+                    if (isWrongTurn(1)) return@clickable
                     when (gamePhase) {
                         "waiting_opening_dice" -> rollOpeningDice()
                         "waiting_first_roll_player1" -> rollFirstMove(1)
@@ -1410,6 +1463,7 @@ fun SimpleIntegratedScreen(
                     (gamePhase == "waiting_first_roll_player2" && currentPlayer == 2) ||
                     (gamePhase == "playing" && (useDiceRoller && !useTimer || (!useTimer && !useSingleButtonForTimerAndDice && currentPlayer == 2)))
                 ) {
+                    if (isWrongTurn(2)) return@clickable
                     when (gamePhase) {
                         "waiting_opening_dice" -> rollOpeningDice()
                         "waiting_first_roll_player2" -> rollFirstMove(2)
@@ -1556,6 +1610,7 @@ fun SimpleIntegratedScreen(
                     (gamePhase == "waiting_first_roll_player2" && currentPlayer == 2) ||
                     (gamePhase == "playing" && (useDiceRoller || (!useTimer && !useSingleButtonForTimerAndDice) || currentPlayer == 2))
                 ) {
+                    if (isWrongTurn(2)) return@clickable
                     when (gamePhase) {
                         "waiting_opening_dice" -> rollOpeningDice()
                         "waiting_first_roll_player2" -> rollFirstMove(2)

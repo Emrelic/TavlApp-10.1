@@ -39,6 +39,7 @@ class DiceActivity : ComponentActivity() {
         val player2Name = intent.getStringExtra("player2_name") ?: "Oyuncu 2"
         val matchLength = intent.getIntExtra("match_length", 11)
         val matchId = intent.getLongExtra("match_id", -1)
+        val gameIndex = intent.getIntExtra("game_index", 0)
         val player1Id = intent.getLongExtra("player1_id", -1)
         val player2Id = intent.getLongExtra("player2_id", -1)
         val keepStatistics = intent.getBooleanExtra("keep_statistics", false)
@@ -90,6 +91,7 @@ class DiceActivity : ComponentActivity() {
                         markDiceEvaluation = markDiceEvaluation,
                         dbHelper = dbHelper,
                         matchId = matchId,
+                        gameIndex = gameIndex,
                         player1Id = player1Id,
                         player2Id = player2Id,
                         doublingCubeValue = doublingCubeValue,
@@ -137,6 +139,7 @@ fun DiceScreen(
     markDiceEvaluation: Boolean,
     dbHelper: DatabaseHelper,
     matchId: Long,
+    gameIndex: Int,
     player1Id: Long,
     player2Id: Long,
     doublingCubeValue: Int = 1,
@@ -168,6 +171,7 @@ fun DiceScreen(
         markDiceEvaluation = markDiceEvaluation,
         dbHelper = dbHelper,
         matchId = matchId,
+        gameIndex = gameIndex,
         player1Id = player1Id,
         player2Id = player2Id,
         doublingCubeValue = doublingCubeValue,
@@ -202,6 +206,7 @@ fun DiceScreenWithDoubling(
     markDiceEvaluation: Boolean,
     dbHelper: DatabaseHelper,
     matchId: Long,
+    gameIndex: Int,
     player1Id: Long,
     player2Id: Long,
     doublingCubeValue: Int,
@@ -236,6 +241,27 @@ fun DiceScreenWithDoubling(
         Toast.makeText(context, "Önce katlama teklifi cevaplanmalı: Kabul, Pes veya İptal", Toast.LENGTH_SHORT).show()
     }
     BackHandler(enabled = isDoublePending) { warnPendingDouble() }
+
+    // Pes: istenirse önce ileriki zarlar gösterilir, sonra sonuç skorboarda gönderilir
+    var resigningPlayer by remember { mutableIntStateOf(0) }
+    var futureDice by remember { mutableStateOf<MatchDiceGame?>(null) }
+
+    fun finishResign(player: Int) {
+        futureDice = null
+        onDoublingResult(Intent().apply {
+            putExtra("doubling_cube_value", localDoublingCubeValue / 2)
+            putExtra("player1_can_double", true)
+            putExtra("player2_can_double", true)
+            putExtra("doubling_cube_position", "CENTER")
+            putExtra("resigned_player_id", if (player == 1) player1Id else player2Id)
+        })
+    }
+
+    fun startResign(player: Int) {
+        resigningPlayer = player
+        futureDice = dbHelper.getMatchDiceGame(matchId, gameIndex)?.takeIf { it.turn != 0 }
+        if (futureDice == null) finishResign(player)
+    }
 
     Column(
         modifier = Modifier
@@ -340,14 +366,7 @@ fun DiceScreenWithDoubling(
                             }
                             Button(
                                 onClick = {
-                                    val resultIntent = Intent().apply {
-                                        putExtra("doubling_cube_value", localDoublingCubeValue / 2)
-                                        putExtra("player1_can_double", true)
-                                        putExtra("player2_can_double", true)
-                                        putExtra("doubling_cube_position", "CENTER")
-                                        putExtra("resigned_player_id", player1Id)
-                                    }
-                                    onDoublingResult(resultIntent)
+                                    startResign(1)
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F)),
                                 modifier = Modifier.height(40.dp),
@@ -470,14 +489,7 @@ fun DiceScreenWithDoubling(
                             }
                             Button(
                                 onClick = {
-                                    val resultIntent = Intent().apply {
-                                        putExtra("doubling_cube_value", localDoublingCubeValue / 2)
-                                        putExtra("player1_can_double", true)
-                                        putExtra("player2_can_double", true)
-                                        putExtra("doubling_cube_position", "CENTER")
-                                        putExtra("resigned_player_id", player2Id)
-                                    }
-                                    onDoublingResult(resultIntent)
+                                    startResign(2)
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F)),
                                 modifier = Modifier.height(40.dp),
@@ -545,6 +557,7 @@ fun DiceScreenWithDoubling(
                 matchId = matchId,
                 player1Id = player1Id,
                 player2Id = player2Id,
+                gameIndex = gameIndex,
                 onBack = {
                     // ✅ GERİ butonuyla çıkışta da katlama verisini skorboard'a gönder
                     val resultIntent = Intent().apply {
@@ -603,5 +616,17 @@ fun DiceScreenWithDoubling(
                 Text("KAPAT", color = Color.White, fontSize = 12.sp)
             }
         }
+    }
+
+    futureDice?.let { game ->
+        val offerer = 3 - resigningPlayer
+        FutureDiceOverlay(
+            leftPlayerName = player1Name,
+            rightPlayerName = player2Name,
+            leftDice = remember(game) { game.upcomingDice(player = 1, offerer = offerer) },
+            rightDice = remember(game) { game.upcomingDice(player = 2, offerer = offerer) },
+            leftRollsFirst = offerer == 1,
+            onFinish = { finishResign(resigningPlayer) }
+        )
     }
 }

@@ -429,7 +429,7 @@ fun EncounterListItem(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${encounter.player1Name} vs ${encounter.player2Name}",
+                    text = partyName(encounter.player1Name, encounter.player2Name, encounter.createdDate),
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,
                     color = textColor,
@@ -544,7 +544,7 @@ fun EncounterDetailPanel(
     ) {
         // Baslik
         Text(
-            text = "${encounter.player1Name} vs ${encounter.player2Name}",
+            text = partyName(encounter.player1Name, encounter.player2Name, encounter.createdDate),
             fontWeight = FontWeight.ExtraBold,
             fontSize = 22.sp,
             color = GoldLight,
